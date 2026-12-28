@@ -190,6 +190,7 @@ A leak in the table is shown once for every user and operation, with all the own
   ```
 
 - Redirects are never followed. A certificate is always checked; `ca` names a file with the certificate of your own authority.
+- A local port that is forwarded to another machine looks like this machine. Do not point it at one that is not yours.
 - At most 5 requests a second, in all, and a 429 or 503 slows it further. Ten failures in a row stop the run.
 - Every request names `whoreaches` and its version, and `contact` in the plan is sent as `From`.
 
@@ -220,7 +221,7 @@ GraphQL and gRPC, endpoints that are not in the plan, other weaknesses, and a fi
 | `timeout` | 10 | Seconds for a complete answer, 1 to 60 |
 | `wait` | 5 | Seconds to wait until a marker is seen, also per operation. 0 to 60 |
 | `contact` | | Sent as `From` in every request |
-| `ca` | | A file with the certificate of your own authority |
+| `ca` | | A file with the certificate of your own authority. A Windows path goes between single quotes |
 | `agreement` | | See above |
 | `user.<name>` | | `role`, `team`, and `header` with `value`, or `anonymous` set to `true`. `value` has to take the secret from `{env:NAME}` and be at least 8 characters |
 | `seed` | | `name`, `request`, `json` or `body`, `headers`, `save`, `remove`, `as`, `remove_as` |
