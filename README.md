@@ -83,8 +83,10 @@ git clone https://github.com/umpty/whoreaches
 cd whoreaches
 uv run python -m tests.shop --faults list-all,invoice-extra-field,patch-other &
 export ANN_TOKEN=token-ann BOB_TOKEN=token-bob CLEO_TOKEN=token-cleo SAM_TOKEN=token-sam ROOT_TOKEN=token-root
-whoreaches run --plan examples/shop.toml --changes
+uv run whoreaches run --plan examples/shop.toml --changes
 ```
+
+That is 700 requests, which take about three minutes at the pace of five a second. `--dry-run` tells beforehand how many.
 
 ### The plan
 
@@ -170,6 +172,7 @@ Not tested is never good. It is the case when:
 - the answer is 404 for everything, or the server limits the rate;
 - an answer is a redirect, a 5xx, a 400 or anything else that decides nothing;
 - the owner could not look at a record that was changed, or no role was seen changing anything, so that a change could not be noticed;
+- nobody else has data that could reach a role, so that its `own` or `team` rule could not be tried;
 - the plan says `decide`, or has no rule for an operation of the OpenAPI file;
 - a write is in the plan and `--changes` was not given.
 
