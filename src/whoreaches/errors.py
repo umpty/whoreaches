@@ -7,3 +7,11 @@ class StopError(Exception):
 
 class UsageError(StopError):
     """The file or the command asks for something that cannot or may not be done."""
+
+
+class Interrupted(BaseException):
+    """A signal asked the program to end, and a request boundary was reached."""
+
+    def __init__(self, number: int) -> None:
+        super().__init__("interrupted")
+        self.number = number

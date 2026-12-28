@@ -306,18 +306,18 @@ def parse_target(text: str) -> Target:
     return Target(parts.scheme, host, port or (443 if parts.scheme == "https" else 80), prefix)
 
 
-def check_text(value: str, name: str, known: set[str], environment: set[str]) -> None:
+def check_text(value: str, name: str, known: set[str] | None, environment: set[str]) -> None:
     for placeholder in names_in(value):
         if placeholder.startswith("env:"):
             if not ENV.fullmatch(placeholder[4:]):
                 raise UsageError(f"{name} names an environment variable that cannot be")
             environment.add(placeholder[4:])
-        elif placeholder not in known:
+        elif known is not None and placeholder not in known:
             raise UsageError(f"{name} uses {{{clean(placeholder)}}}, which is not known here")
 
 
 def parse_request(
-    data: Table, text: str, name: str, known: set[str], environment: set[str]
+    data: Table, text: str, name: str, known: set[str] | None, environment: set[str]
 ) -> Request:
     method, _, path = text.partition(" ")
     if method not in METHODS or not path or not PATH.fullmatch(path) or path.startswith("//"):
@@ -338,7 +338,7 @@ def parse_request(
 
 
 def parse_headers(
-    data: dict[str, object] | None, name: str, known: set[str], environment: set[str]
+    data: dict[str, object] | None, name: str, known: set[str] | None, environment: set[str]
 ) -> tuple[tuple[str, str], ...]:
     found: list[tuple[str, str]] = []
     for key, value in (data or {}).items():
@@ -411,7 +411,11 @@ def parse_seed(data: Table, taken: set[str], environment: set[str]) -> Seed:
 
 
 def pair(
-    text: str, label: str, methods: tuple[str, ...], known: set[str], environment: set[str]
+    text: str,
+    label: str,
+    methods: tuple[str, ...],
+    known: set[str] | None,
+    environment: set[str],
 ) -> tuple[str, str]:
     method, _, path = text.partition(" ")
     if method not in methods or not PATH.fullmatch(path) or path.startswith("//"):
@@ -463,7 +467,11 @@ def parse_op(data: Table, context: Context, line: int) -> Op:
     seed = context.seeds.get(uses or "")
     if uses not in {None, DECIDE} and seed is None:
         raise UsageError(f"{name} uses {clean(str(uses))}, which is not a seed")
-    known = {*MARKS, "user", "change"} | ({key for key, _ in seed.save} if seed else set())
+    known: set[str] | None = {*MARKS, "user", "change"} | (
+        {key for key, _ in seed.save} if seed else set()
+    )
+    if uses == DECIDE:
+        known = None
     request = parse_request(data, text, name, known, context.environment)
     look_text = data.text("look")
     look = None

@@ -33,7 +33,7 @@ class Finding:
     owners: list[str]
     vias: list[str]
     wheres: dict[str, str]
-    kind: str
+    kinds: dict[str, str]
     status: int | None
     request: str
     marker: str
@@ -44,9 +44,15 @@ class Finding:
     def where(self) -> str:
         return next(iter(self.wheres.values()))
 
-    def add(self, owner: str, via: str | None, level: str, where: tuple[str, str]) -> None:
-        if len(self.wheres) < MOST_PLACES:
-            self.wheres.setdefault(*where)
+    @property
+    def kind(self) -> str:
+        return next(iter(self.kinds.values()))
+
+    def add(self, owner: str, via: str | None, level: str, where: tuple[str, str, str]) -> None:
+        normal, actual, kind = where
+        if len(self.wheres) < MOST_PLACES and normal not in self.wheres:
+            self.wheres[normal] = actual
+            self.kinds[normal] = kind
         if owner not in self.owners:
             self.owners.append(owner)
         if via is not None and via not in self.vias:

@@ -160,7 +160,7 @@ class Writes:
                 [],
                 [],
                 {},
-                "changed",
+                {},
                 status,
                 op.request.text,
                 "",
@@ -168,5 +168,5 @@ class Writes:
                 digest,
             ),
             owner,
-            ("record", "the record"),
+            ("record", "the record", "changed"),
         )

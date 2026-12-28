@@ -17,7 +17,7 @@ from whoreaches import openapi, report
 from whoreaches import plan as plans
 from whoreaches.clean import Secrets, clean
 from whoreaches.engine import Engine, Settings
-from whoreaches.errors import StopError, UsageError
+from whoreaches.errors import Interrupted, StopError, UsageError
 from whoreaches.records import Journal, left_over, state_file
 from whoreaches.results import split_accepted
 from whoreaches.scope import Pace, allowed
@@ -37,14 +37,6 @@ EXAMPLE: Final = "example: %(prog)s run --plan access.toml"
 SHORTEST_TOKEN: Final = 8
 
 
-class Stopped(BaseException):
-    """A signal asked the program to end."""
-
-    def __init__(self, number: int) -> None:
-        super().__init__("stopped")
-        self.number = number
-
-
 class Parser(argparse.ArgumentParser):
     @override
     def error(self, message: str) -> NoReturn:
@@ -59,7 +51,7 @@ def say(text: str) -> None:
             sys.stderr.flush()
 
 
-def build() -> argparse.ArgumentParser:
+def build() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
     parser = Parser(prog=PROGRAM, allow_abbrev=False, epilog=f"{CODES}. {EXAMPLE}")
     parser.add_argument("--version", action="version", version=version(PROGRAM))
     commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
@@ -67,7 +59,7 @@ def build() -> argparse.ArgumentParser:
         "run",
         allow_abbrev=False,
         help="ask as every user and look for the data of the others",
-        epilog=f"{CODES}. {EXAMPLE}",
+        epilog=f"{CODES}. example: %(prog)s --plan access.toml",
     )
     run.add_argument("--plan", required=True, type=Path, help="the plan file")
     run.add_argument("--target", help="the address, in place of the one in the plan")
@@ -77,7 +69,9 @@ def build() -> argparse.ArgumentParser:
     run.add_argument("--sarif", type=Path, help="write SARIF 2.1.0 to this file")
     run.add_argument("--audit", type=Path, help="append every request to this file")
     run.add_argument("--dry-run", action="store_true", help="show what would be sent")
-    run.add_argument("--quiet", action="store_true", help="only errors on standard error")
+    run.add_argument(
+        "--quiet", action="store_true", help="leaks and what is not tested, on standard error only"
+    )
     run.add_argument("--verbose", action="store_true", help="also name what is public by plan")
     clean_up = commands.add_parser(
         "clean",
@@ -96,7 +90,7 @@ def build() -> argparse.ArgumentParser:
     init.add_argument("openapi", type=Path, help="an OpenAPI file, JSON or YAML")
     init.add_argument("--role", action="append", help="a role of the API, as often as needed")
     init.add_argument("--target", default="http://127.0.0.1:8000", help="the address to test")
-    return parser
+    return parser, {"run": run, "clean": clean_up, "init": init}
 
 
 def today() -> datetime.date:
@@ -122,13 +116,13 @@ def read_environment(plan: plans.Plan, secrets: Secrets) -> dict[str, str]:
         found[name] = value
         secrets.add(value)
     for user in plan.users:
-        if user.value:
-            token = plans.fill(user.value, {}, found, escape=False)
-            if len(token) < SHORTEST_TOKEN:
+        for name in plans.names_in(user.value or ""):
+            if name.startswith("env:") and len(found[name[4:]]) < SHORTEST_TOKEN:
                 raise UsageError(
                     f"the credentials of {clean(user.name)} are too short to be hidden"
                 )
-            secrets.add(token)
+        if user.value:
+            secrets.add(plans.fill(user.value, {}, found, escape=False))
     return found
 
 
@@ -161,10 +155,6 @@ def write_file(path: Path, text: str, secrets: Secrets) -> None:
 
 def shown(text: str, secrets: Secrets) -> str:
     return "\n".join(secrets.show(line) for line in text.split("\n"))
-
-
-def handler(number: int, _frame: FrameType | None) -> None:
-    raise Stopped(number)
 
 
 def dry_run(plan: plans.Plan, target: plans.Target, *, changes: bool) -> str:
@@ -250,35 +240,43 @@ def audit_to(path: Path | None, secrets: Secrets, target: str):  # type: ignore[
 
 def execute(engine: Engine) -> int | None:
     """Runs, and always removes what was made. A second signal during that gives up."""
+    client = engine.client
+
+    def handler(number: int, _frame: FrameType | None) -> None:
+        client.signalled = number
+
     previous = {
         name: signal.signal(getattr(signal, name), handler)
         for name in SIGNALS
         if hasattr(signal, name)
     }
     signalled: int | None = None
+    result = engine.result
     try:
         try:
             engine.run()
-        except Stopped as stop:
+        except Interrupted as stop:
             signalled = stop.number
-            engine.result.unfinished = "a signal ended the run"
+            result.unfinished = "a signal ended the run"
         except StopError as error:
-            engine.result.unfinished = str(error)
+            result.unfinished = str(error)
+        client.signalled = None
         try:
             engine.clean_up()
-        except Stopped as stop:
+        except Interrupted as stop:
             signalled = signalled or stop.number
-            engine.result.left_behind.append("removing was stopped by a second signal")
+            result.left_behind.append("removing was stopped by a second signal")
         except StopError as error:
-            engine.result.left_behind.append(str(error))
+            result.left_behind.append(str(error))
     finally:
         for name, old in previous.items():
             signal.signal(getattr(signal, name), old)
-    engine.result.requests = engine.client.count
+    result.requests = client.count
+    told = " ".join(result.left_behind)
     for record in engine.journal.open.values():
-        line = f"{record.seed} of {record.owner}"
-        if not any(line in text for text in engine.result.left_behind):
-            engine.result.left_behind.append(f"{line} could not be removed")
+        label = f"{record.seed} of {record.owner}"
+        if label not in told:
+            result.left_behind.append(f"{label} could not be removed")
     return signalled
 
 
@@ -308,25 +306,29 @@ def clean_command(args: argparse.Namespace) -> int:
         return report.CLEAN
     addresses = allowed(target, plan.agreement, today())
     journal = Journal(path)
-    client = connect(plan, target, addresses)
-    engine = Engine(plan, client, environment, journal, Settings(False, today))
+    engine = Engine(
+        plan, connect(plan, target, addresses), environment, journal, Settings(False, today)
+    )
     for record in records:
-        if record.seed not in {seed.name for seed in plan.seeds} or record.owner not in {
-            user.name for user in plan.users
-        }:
-            engine.result.left_behind.append(
-                f"{clean(record.seed)} of {clean(record.owner)}: the plan does not know it"
-            )
-            continue
         journal.open[record.key] = record
-    journal.next = max([*journal.open, 0]) + 1
+    journal.next = max(journal.open) + 1
+    known = ({seed.name for seed in plan.seeds}, {user.name for user in plan.users})
+    removed, told = 0, []
     for record in list(journal.open.values()):
-        engine.drop(record)
-    for line in engine.result.left_behind:
+        label = f"{clean(record.seed)} of {clean(record.owner)}"
+        if record.seed not in known[0] or record.owner not in known[1]:
+            told.append(f"{label}: the plan does not know it")
+        elif record.pending:
+            told.append(f"{label}: it may have been made. Its marker is {record.mark.token}")
+            journal.forget(record)
+        else:
+            engine.drop(record)
+            removed += not journal.has(record)
+    told += engine.result.left_behind
+    for line in told:
         sys.stdout.write(secrets.show(f"left behind: {line}") + "\n")
-    done = len(records) - len(journal.open)
-    sys.stdout.write(f"{done} removed, {len(journal.open)} left\n")
-    return report.UNFINISHED if journal.open or engine.result.left_behind else report.CLEAN
+    sys.stdout.write(f"{removed} removed, {len(told)} left\n")
+    return report.UNFINISHED if told else report.CLEAN
 
 
 def init_command(args: argparse.Namespace) -> int:
@@ -346,7 +348,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     code = report.CLEAN
     try:
         try:
-            args = build().parse_args(argv)
+            args = build()[0].parse_args(argv)
             commands = {"run": run_command, "clean": clean_command, "init": init_command}
             code = commands[args.command](args)
         except UsageError as error:
@@ -355,8 +357,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         except StopError as error:
             say(f"{PROGRAM}: {clean(str(error))}\n")
             code = report.UNFINISHED
-        except Stopped as stop:
+        except Interrupted as stop:
             code = SIGNALLED + stop.number
+        except KeyboardInterrupt:
+            code = SIGNALLED + signal.SIGINT
         finally:
             sys.stdout.flush()
     except OSError as error:

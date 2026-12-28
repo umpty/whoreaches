@@ -71,6 +71,8 @@ class Engine:
     def run(self) -> Result:
         writes = Writes(self)
         self.plant()
+        if self.plan.seeds and self.client.count and not self.client.answered:
+            raise StopError(f"{self.client.target.text} did not answer")
         for number, op in enumerate(self.plan.ops):
             if not op.is_decided:
                 self.skip(number, "the plan still has to decide")
@@ -161,33 +163,45 @@ class Engine:
     def make(self, seed: Seed, owner: User) -> Record | str:
         """A record of the owner with new markers, or the reason why there is none."""
         mark = marks.make(owner.name, seed.name)
-        placeholder = Record(seed.name, owner.name, {}, mark)
-        answer = self.send(owner, seed.make, self.values(owner, placeholder), f"make {seed.name}")
-        if not succeeded(answer.status):
-            return f"{owner.name} could not make a {seed.name}: {answer.fault or answer.status}"
+        record = Record(seed.name, owner.name, {}, mark, pending=True)
         self.finder.add(mark)
+        self.journal.add(record)
+        answer = self.send(owner, seed.make, self.values(owner, record), f"make {seed.name}")
+        label = f"{seed.name} of {owner.name}"
+        if answer.status is None and not answer.sent:
+            self.journal.forget(record)
+            return f"{owner.name} could not make a {seed.name}: {answer.fault}"
+        if answer.status is None:
+            self.result.left_behind.append(
+                f"{label}: no answer, so it may have been made. Its marker is {mark.token}"
+            )
+            return f"{owner.name} could not make a {seed.name}: {answer.fault}"
+        if not succeeded(answer.status):
+            self.journal.forget(record)
+            return f"{owner.name} could not make a {seed.name}: {answer.status}"
         try:
             document: object = json.loads(answer.body)
         except ValueError, RecursionError:
             document = None
-        saved: dict[str, str] = {}
         for name, place in seed.save:
             value = extract(document, place)
             if value is None:
                 self.result.left_behind.append(
-                    f"{seed.name} of {owner.name}: the answer has no usable {name}, so it "
-                    "cannot be removed"
+                    f"{label}: the answer has no usable {name}, so it cannot be removed. "
+                    f"Its marker is {mark.token}"
                 )
                 return f"{owner.name} made a {seed.name}, and the answer has no usable {name}"
-            saved[name] = value
-        record = Record(seed.name, owner.name, saved, mark)
-        self.journal.add(record)
+            record.saved[name] = value
+        record.pending = False
+        self.journal.write()
         return record
 
     def drop(self, record: Record) -> None:
         """Removes a record that was made, and tells what could not be removed."""
         seed = self.plan.seed(record.seed)
         label = f"{record.seed} of {record.owner}"
+        if record.pending:
+            return
         if seed.remove is None:
             self.result.left_behind.append(f"{label}: the plan has no remove")
             return
@@ -373,7 +387,7 @@ class Engine:
                 [],
                 [],
                 {},
-                hit.kind,
+                {},
                 status,
                 shown,
                 hit.mark.token,
@@ -381,7 +395,7 @@ class Engine:
                 digest,
             ),
             holder,
-            (hit.normal, hit.where),
+            (hit.normal, hit.where, hit.kind),
         )
 
     def shown_path(self, ask: Ask) -> str:
@@ -396,7 +410,7 @@ class Engine:
             return ask.op.request.path
 
     def record_finding(
-        self, ask: Ask, finding: Finding, holder: User, where: tuple[str, str]
+        self, ask: Ask, finding: Finding, holder: User, where: tuple[str, str, str]
     ) -> None:
         known = next(
             (f for f in self.result.findings if f.fingerprint == finding.fingerprint), None

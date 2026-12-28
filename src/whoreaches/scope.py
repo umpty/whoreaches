@@ -56,7 +56,7 @@ def allowed(
 
 def in_force(agreement: Agreement | None, today: datetime.date) -> None:
     if agreement is not None and today > agreement.until:
-        raise StopError(f"the agreement for {clean(agreement.host)} ended on {agreement.until}")
+        raise UsageError(f"the agreement for {clean(agreement.host)} ended on {agreement.until}")
 
 
 @dataclass
@@ -68,10 +68,16 @@ class Pace:
     sleep: Callable[[float], None] = time.sleep
     next: float = field(default=0.0)
 
-    def wait(self) -> None:
-        if (left := self.next - self.now()) > 0:
-            self.sleep(left)
+    def remaining(self) -> float:
+        return self.next - self.now()
+
+    def mark(self) -> None:
         self.next = self.now() + 1.0 / self.rate
+
+    def wait(self) -> None:
+        if (left := self.remaining()) > 0:
+            self.sleep(left)
+        self.mark()
 
     def later(self, seconds: float) -> None:
         self.next = max(self.next, self.now() + seconds)

@@ -11,7 +11,7 @@ from typing import Final
 
 import h11
 
-from whoreaches.errors import StopError
+from whoreaches.errors import Interrupted, StopError
 from whoreaches.plan import Agreement, Target
 from whoreaches.scope import Pace, in_force
 
@@ -21,6 +21,7 @@ CONNECT_SECONDS: Final = 5.0
 MOST_WAIT: Final = 30.0
 MOST_RETRIES: Final = 2
 MOST_FAILURES: Final = 10
+STEP: Final = 0.1
 LIMITED: Final = {429, 503}
 
 
@@ -31,6 +32,7 @@ class Answer:
     body: bytes = b""
     fault: str | None = None
     limited: bool = False
+    sent: bool = False
 
     @property
     def is_complete(self) -> bool:
@@ -69,13 +71,15 @@ class Client:
         self.pace = pace
         self.options = options
         self.count = 0
+        self.answered = 0
+        self.signalled: int | None = None
         self.failures = 0
 
     def send(self, sent: Sent) -> Answer:
         answer = Answer()
         for _ in range(MOST_RETRIES + 1):
             in_force(self.options.agreement, self.options.today())
-            self.pace.wait()
+            self.pause()
             self.count += 1
             answer = self.once(sent)
             if answer.fault is not None:
@@ -84,12 +88,25 @@ class Client:
                     raise StopError("ten requests in a row failed, so the run stops")
                 return answer
             self.failures = 0
+            self.answered += 1
             if answer.status in LIMITED:
                 answer.limited = True
                 self.pace.later(self.retry_after(answer))
+                if sent.method != "GET":
+                    return answer
                 continue
             break
         return answer
+
+    def pause(self) -> None:
+        """Waits for the turn in small steps, so that a signal is seen at once."""
+        while True:
+            if self.signalled is not None:
+                raise Interrupted(self.signalled)
+            if (left := self.pace.remaining()) <= 0:
+                break
+            self.pace.sleep(min(left, STEP))
+        self.pace.mark()
 
     @staticmethod
     def retry_after(answer: Answer) -> float:
@@ -148,6 +165,7 @@ class Client:
         data += rules.send(h11.EndOfMessage()) or b""
         stream.settimeout(max(deadline - time.monotonic(), 0.1))
         stream.sendall(data or b"")
+        answer.sent = True
         body = bytearray()
         while True:
             event = rules.next_event()
@@ -164,6 +182,10 @@ class Client:
                     (key.decode("latin-1").lower(), value.decode("latin-1"))
                     for key, value in event.headers
                 ]
+                if sum(len(key) + len(value) for key, value in answer.headers) > LARGEST_HEAD:
+                    answer.fault = "the head of the answer is larger than 64 KiB"
+                    answer.headers = []
+                    return
             elif isinstance(event, h11.Data):
                 body += event.data
                 if len(body) > LARGEST_ANSWER:

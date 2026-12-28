@@ -15,6 +15,8 @@ PHONE_PREFIX: Final = "990"
 MOST_HITS: Final = 40
 SHORT_KEY: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,31}")
 INDEX: Final = re.compile(r"\[\d+\]")
+SHORTEST: Final = 11
+KINDS: Final = ("text", "base64", "digits")
 EMAIL_DOMAIN: Final = "whoreaches.invalid"
 NAMES: Final = ("marker", "phone", "email")
 
@@ -101,30 +103,55 @@ class Finder:
 
     def __init__(self, marks: list[Mark] | None = None) -> None:
         self.marks: list[Mark] = []
-        self.forms: dict[Mark, list[str]] = {}
+        self.patterns: dict[str, re.Pattern[str]] | None = None
+        self.owners: dict[str, dict[str, Mark]] = {}
+        self.rank: dict[int, int] = {}
         for mark in marks or []:
             self.add(mark)
 
     def add(self, mark: Mark) -> None:
         self.marks.append(mark)
-        self.forms[mark] = base64_forms(mark.token)
+        self.patterns = None
+
+    def build(self) -> dict[str, re.Pattern[str]]:
+        """One pattern for each form, so that a text is read once however many markers there are."""
+        found: dict[str, dict[str, Mark]] = {"text": {}, "base64": {}, "digits": {}}
+        for mark in self.marks:
+            found["text"][mark.token] = mark
+            found["digits"][mark.digits] = mark
+            for form in base64_forms(mark.token):
+                found["base64"][form] = mark
+        self.owners = found
+        self.rank = {id(mark): number for number, mark in enumerate(self.marks)}
+        self.patterns = {
+            kind: re.compile("|".join(re.escape(text) for text in texts))
+            for kind, texts in found.items()
+            if texts
+        }
+        return self.patterns
 
     def look(self, text: str) -> list[tuple[Mark, str]]:
-        found: list[tuple[Mark, str]] = []
-        variants = [text, unquote(text)] if "%" in text else [text]
-        for mark in self.marks:
-            for variant in variants:
-                lowered = variant.casefold()
-                if mark.token in lowered:
-                    found.append((mark, "text"))
-                elif any(form in variant for form in self.forms[mark]):
-                    found.append((mark, "base64"))
-                elif len(variant) >= len(mark.digits) and mark.digits in only_digits(variant):
-                    found.append((mark, "digits"))
-                else:
+        if len(text) < SHORTEST or not self.marks:
+            return []
+        patterns = self.patterns or self.build()
+        best: dict[int, tuple[Mark, str]] = {}
+        for variant in [text, unquote(text)] if "%" in text else [text]:
+            for kind, haystack in (
+                ("text", variant.casefold()),
+                ("base64", variant),
+                ("digits", only_digits(variant) if len(variant) >= len(PHONE_PREFIX) + 9 else ""),
+            ):
+                pattern = patterns.get(kind)
+                if pattern is None or not haystack:
                     continue
-                break
-        return found
+                for found in pattern.finditer(haystack):
+                    mark = self.owners[kind][found.group()]
+                    index = id(mark)
+                    if index not in best or KINDS.index(kind) < KINDS.index(best[index][1]):
+                        best[index] = (mark, kind)
+        if not best:
+            return []
+        return sorted(best.values(), key=lambda item: self.rank[id(item[0])])
 
     def scan(self, headers: list[tuple[str, str]], body: bytes) -> list[Hit]:
         hits: list[Hit] = []

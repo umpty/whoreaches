@@ -8,6 +8,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from whoreaches.clean import clean
+from whoreaches.errors import UsageError
 from whoreaches.marks import Mark
 
 
@@ -18,6 +20,7 @@ class Record:
     saved: dict[str, str]
     mark: Mark
     key: int = field(default=0)
+    pending: bool = False
 
     def entry(self) -> dict[str, object]:
         return {
@@ -27,6 +30,7 @@ class Record:
             "saved": self.saved,
             "token": self.mark.token,
             "digits": self.mark.digits,
+            "pending": self.pending,
         }
 
 
@@ -79,25 +83,32 @@ class Journal:
 
 
 def left_over(path: Path) -> list[Record]:
-    """The records that an earlier run could not remove."""
+    """The records that an earlier run could not remove. A file that cannot be read is refused."""
     try:
         data = json.loads(path.read_text())
     except FileNotFoundError:
         return []
     except OSError, ValueError:
-        return []
+        raise UsageError(f"{clean(str(path))} cannot be read. Look at it, then remove it") from None
     records: list[Record] = []
-    if not isinstance(data, list):
-        return records
-    for entry in data:
-        try:
-            saved = {str(key): str(value) for key, value in entry["saved"].items()}
+    try:
+        for entry in data:
             mark = Mark(
                 str(entry["owner"]), str(entry["seed"]), str(entry["token"]), str(entry["digits"])
             )
+            saved = {str(key): str(value) for key, value in entry["saved"].items()}
             records.append(
-                Record(str(entry["seed"]), str(entry["owner"]), saved, mark, int(entry["key"]))
+                Record(
+                    str(entry["seed"]),
+                    str(entry["owner"]),
+                    saved,
+                    mark,
+                    int(entry["key"]),
+                    bool(entry["pending"]),
+                )
             )
-        except KeyError, TypeError, ValueError, AttributeError:
-            continue
+    except KeyError, TypeError, ValueError, AttributeError:
+        raise UsageError(
+            f"{clean(str(path))} is not a list of records. Look at it, then remove it"
+        ) from None
     return records

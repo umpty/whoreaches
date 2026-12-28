@@ -108,10 +108,10 @@ def describe(finding: Finding) -> str:
             f"{finding.status}) [{finding.fingerprint}]"
         )
     via = f" for the record of {names(finding.vias)}" if finding.vias else ""
+    places = [f"{place} ({finding.kinds[key]})" for key, place in finding.wheres.items()]
     return (
         f"{clean(finding.request)} as {who}{via} contains the marker of {owners} in "
-        f"{names(list(finding.wheres.values()), 2)} ({finding.kind}, status {finding.status}) "
-        f"[{finding.fingerprint}]"
+        f"{names(places, 2)} (status {finding.status}) [{finding.fingerprint}]"
     )
 
 
@@ -160,7 +160,7 @@ def text(summary: Summary, *, verbose: bool = False) -> str:
         f"accepted until {item.until}: {describe(finding)} ({clean(item.reason)})"
         for finding, item in summary.accepted
     ]
-    if verbose or summary.kept or summary.accepted:
+    if verbose:
         lines += [
             f"public: {clean(op)} {clean(where)} of {clean(owner)}"
             for op, where, owner in dict.fromkeys(result.public)
@@ -184,8 +184,9 @@ def finding_data(finding: Finding) -> dict[str, object]:
         "role": finding.role,
         "owners": finding.owners,
         "records_of": finding.vias,
-        "where": list(finding.wheres.values()),
-        "found_as": finding.kind,
+        "where": [
+            {"path": place, "found_as": finding.kinds[key]} for key, place in finding.wheres.items()
+        ],
         "status": finding.status,
         "marker": finding.marker or None,
         "level": finding.level,

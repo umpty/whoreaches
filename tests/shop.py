@@ -10,6 +10,7 @@ import json
 import os
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
 from urllib.parse import parse_qs, urlsplit
@@ -31,6 +32,7 @@ FAULTS = (
     "invoice-uppercase",
     "review-text",
 )
+QUIRKS = ("soft-errors", "status-403")
 USERS: dict[str, tuple[str, str | None]] = {
     "ann": ("customer", "north"),
     "bob": ("customer", "south"),
@@ -55,6 +57,7 @@ class Shop:
         self.rows: dict[str, dict[int, Row]] = {"orders": {}, "notes": {}, "reviews": {}}
         self.indexed: set[int] = set()
         self.cache: dict[str, bytes] = {}
+        self.log: list[tuple[float, str, str, str]] = []
         self.next = 1
         self.lag = lag
         for _ in range(3):
@@ -149,6 +152,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = urlsplit(self.path)
         path, query = parts.path, parse_qs(parts.query)
         me = self.who()
+        shop.log.append((time.monotonic(), method, path, me or ""))
         role, team = USERS.get(me or "", (None, None))
         staff = role in {"support", "admin"}
         if path == "/_state":
@@ -210,6 +214,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, view(row), extra)
         elif "error-message" in faults:
             self.reply(403, {"error": f"this order belongs to {mail(row)}"}, extra)
+        elif "soft-errors" in faults:
+            self.reply(200, {"error": "not found"}, extra)
+        elif "status-403" in faults:
+            self.reply(403, {"error": "forbidden"}, extra)
         else:
             self.reply(404, {"error": "not found"}, extra)
 
@@ -351,8 +359,8 @@ def make_server(
 
 def pick(text: str) -> set[str]:
     chosen = set(FAULTS) if text == "all" else set() if text == "none" else set(text.split(","))
-    if chosen - set(FAULTS):
-        raise SystemExit(f"unknown faults {sorted(chosen - set(FAULTS))}")
+    if chosen - set(FAULTS) - set(QUIRKS):
+        raise SystemExit(f"unknown faults {sorted(chosen - set(FAULTS) - set(QUIRKS))}")
     return chosen
 
 
