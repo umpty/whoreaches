@@ -1,20 +1,39 @@
 """What a run found, and the small rules that every judgement uses."""
 
 import datetime
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Final
 
-from whoreaches.plan import Accept, Op, User
+from whoreaches.marks import normal_path, walk
+from whoreaches.plan import OK, Accept, Op, User
 from whoreaches.records import Record
+from whoreaches.wire import Answer
 
 MOST_PLACES: Final = 50
 LEVEL_ORDER: Final = ("none", "own", "team", "all")
 STATES: Final = ("ok", "less", "untested", "leak")
 LONGEST_VALUE: Final = 200
-SUCCESS: Final = range(200, 300)
+SUCCESS: Final = OK
 UNAUTHORIZED: Final = 401
 REFUSED: Final = {UNAUTHORIZED, 403, 404}
+
+
+def has_content(answer: Answer, echo: set[str]) -> bool:
+    """Whether an answer holds anything but nothing and the question coming back."""
+    text = answer.body.decode("utf-8", errors="replace").strip()
+    if text[:1] in {"{", "[", '"'}:
+        try:
+            document = json.loads(text)
+        except ValueError, RecursionError:
+            return "body" not in echo
+        return any(
+            not is_key and normal_path(place) not in echo and leaf.strip() not in {"", "0"}
+            for place, leaf, is_key in walk(document)
+        )
+    return bool(text) and "body" not in echo
 
 
 def succeeded(status: int | None) -> bool:
@@ -38,7 +57,14 @@ class Finding:
     request: str
     marker: str
     level: str
-    fingerprint: str
+    cut: bool = False
+
+    @property
+    def fingerprint(self) -> str:
+        """The same on every run, and different when more places or owners are reached."""
+        text = "|".join([self.check, self.op, self.reader, *sorted(self.places), "/"])
+        text += "|".join(sorted(self.owners))
+        return hashlib.sha256(text.encode()).hexdigest()[:12]
 
     @property
     def where(self) -> str:
@@ -50,9 +76,12 @@ class Finding:
 
     def add(self, owner: str, via: str | None, level: str, where: tuple[str, str, str]) -> None:
         normal, actual, kind = where
-        if len(self.places) < MOST_PLACES and normal not in self.places:
-            self.places[normal] = actual
-            self.kinds[normal] = kind
+        if normal not in self.places:
+            if len(self.places) < MOST_PLACES:
+                self.places[normal] = actual
+                self.kinds[normal] = kind
+            else:
+                self.cut = True
         if owner not in self.owners:
             self.owners.append(owner)
         if via is not None and via not in self.vias:
@@ -66,12 +95,14 @@ class Cell:
     state: str = "ok"
     level: str = ""
     reasons: list[str] = field(default_factory=list)
+    less: list[str] = field(default_factory=list)
 
     def note(self, state: str, reason: str | None = None) -> None:
         if STATES.index(state) > STATES.index(self.state):
             self.state = state
-        if reason and reason not in self.reasons:
-            self.reasons.append(reason)
+        where = self.less if state == "less" else self.reasons
+        if reason and reason not in where:
+            where.append(reason)
 
 
 @dataclass(slots=True)
@@ -81,6 +112,7 @@ class Result:
     public: list[tuple[str, str, str]] = field(default_factory=list)
     skipped: dict[int, str] = field(default_factory=dict)
     left_behind: list[str] = field(default_factory=list)
+    already_gone: list[str] = field(default_factory=list)
     requests: int = 0
     unfinished: str | None = None
 
@@ -117,6 +149,8 @@ def extract(document: object, place: str) -> str | None:
     if isinstance(current, bool) or not isinstance(current, str | int):
         return None
     text = str(current)
+    if text in {".", ".."}:
+        return None
     return text if text and len(text) <= LONGEST_VALUE and text.isprintable() else None
 
 

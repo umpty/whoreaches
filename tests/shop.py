@@ -15,6 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
 from urllib.parse import parse_qs, urlsplit
 
+from tests import extra
+
 FAULTS = (
     "order-by-id",
     "list-all",
@@ -34,6 +36,7 @@ FAULTS = (
 )
 QUIRKS = ("soft-errors", "status-403")
 BREAKS = (
+    *extra.ODD,
     "no-staff-orders",
     "orders-500",
     "patch-500",
@@ -66,6 +69,10 @@ class Shop:
         self.indexed: set[int] = set()
         self.cache: dict[str, bytes] = {}
         self.log: list[tuple[float, str, str, str]] = []
+        self.carts: dict[str, Row] = {
+            name: {"id": 7 + number, "owner": name, "note": f"REAL cart of {name}"}
+            for number, name in enumerate(("ann", "bob"))
+        }
         self.next = 1
         self.lag = lag
         for _ in range(3):
@@ -87,7 +94,9 @@ class Shop:
                 r for table in self.rows.values() for r in table.values() if r["owner"] == "zed"
             ]
             counts: dict[str, object] = {kind: len(table) for kind, table in self.rows.items()}
-            return counts | {"bystander": json.dumps(kept, sort_keys=True)}
+            counts["carts"] = len(self.carts)
+            both = json.dumps([kept, self.carts], sort_keys=True)
+            return counts | {"bystander": both}
 
 
 def real_item() -> Row:
@@ -127,6 +136,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def role_of(self, name: str) -> str | None:
+        return USERS.get(name, (None, None))[0]
+
     def who(self) -> str | None:
         auth = self.headers.get("Authorization", "")
         return (
@@ -165,7 +177,20 @@ class Handler(BaseHTTPRequestHandler):
         staff = role in {"support", "admin"}
         if path == "/_state":
             self.reply(200, shop.state())
-        elif path == "/reviews" and method == "GET":
+        elif not extra.handle(self, method, path, query, me):
+            self.known(method, path, query, me, (role, team, staff))
+
+    def known(
+        self,
+        method: str,
+        path: str,
+        query: dict[str, list[str]],
+        me: str | None,
+        who: tuple[str | None, str | None, bool],
+    ) -> None:
+        shop = self.shop
+        role, team, staff = who
+        if path == "/reviews" and method == "GET":
             self.reviews(me, staff)
         elif method == "POST" and path in {"/orders", "/notes", "/reviews"}:
             self.create(path[1:], me, team)
@@ -189,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def remove(self, kind: str, number: int, me: str | None, role: str | None) -> None:
         row = self.shop.rows[kind].get(number)
-        if row is None:
+        if row is None or ("delete-hidden" in self.shop.faults and role != "admin"):
             self.reply(404, {"error": "not found"})
         elif me is not None and (row["owner"] == me or role == "admin"):
             with self.shop.lock:
@@ -208,9 +233,10 @@ class Handler(BaseHTTPRequestHandler):
         if kind == "orders":
             threading.Timer(self.shop.lag, self.shop.indexed.add, [int(str(row["id"]))]).start()
         self.reply(
-            201,
+            200 if "created-200" in self.shop.faults else 201,
             {
                 "id": row["id"],
+                "slug": row.get("note"),
                 "team": None
                 if "no-team-for-staff" in self.shop.faults and team == "staff"
                 else team,
@@ -232,7 +258,11 @@ class Handler(BaseHTTPRequestHandler):
         if "orders-500" in faults and me is not None and row["owner"] != me and not staff:
             self.reply(500, {"error": "boom"})
             return
-        if staff or row["owner"] == me or "order-by-id" in faults or me is None:
+        if "error-with-data" in faults and me is not None:
+            self.reply(500, view(row))
+        elif "partial" in faults and row["owner"] != me and not staff:
+            self.reply(200, {"id": row["id"], "address": "Real Street 1"})
+        elif staff or row["owner"] == me or "order-by-id" in faults or me is None:
             self.reply(200, view(row), extra)
         elif "error-message" in faults:
             self.reply(403, {"error": f"this order belongs to {mail(row)}"}, extra)
@@ -277,14 +307,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def orders(self, me: str | None, staff: bool) -> None:
         shop = self.shop
-        if me is None:
+        if me is None and "guest-list" not in shop.faults:
             self.reply(401, {"error": "sign in"})
+            return
+        if me is not None and not staff and "list-refused" in shop.faults:
+            self.reply(403, {"error": "forbidden"})
+            return
+        if me is not None and not staff and "list-empty" in shop.faults:
+            self.reply(200, {"orders": [], "cursor": ""})
             return
         rows = [
             r
             for r in shop.rows["orders"].values()
-            if staff or "list-all" in shop.faults or r["owner"] == me
+            if staff or "list-all" in shop.faults or r["owner"] == me or me is None
         ]
+        if me is None:
+            rows = rows[:3]
         cursor = ""
         everything = list(shop.rows["orders"].values())
         if "cursor" in shop.faults and everything:

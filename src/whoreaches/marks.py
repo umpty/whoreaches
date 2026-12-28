@@ -175,7 +175,13 @@ class Finder:
             for mark, kind in self.look(text):
                 hits.append(Hit(mark, "body", kind))
         unique = list(dict.fromkeys(hits))
-        return unique[:MOST_HITS]
+        kept: list[Hit] = []
+        count: dict[int, int] = {}
+        for hit in unique:
+            count[id(hit.mark)] = count.get(id(hit.mark), 0) + 1
+            if count[id(hit.mark)] <= MOST_HITS:
+                kept.append(hit)
+        return kept
 
 
 def only_digits(text: str) -> str:

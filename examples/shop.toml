@@ -103,3 +103,7 @@ rules = { guest = "none", customer = "own", support = "own", admin = "all" }
 field = "[].display"
 reason = "the name of the reviewer is shown under every review"
 request = "GET /reviews"
+
+[[known]]
+request = "GET /orders/{id}"
+reason = "a quirk of some shops: an order of somebody else may answer 200 with an error text"

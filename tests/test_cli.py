@@ -217,7 +217,7 @@ def test_a_dry_run_sends_nothing_and_names_what_would_be_written(program: Progra
     assert "nothing was sent" in done.stdout
     assert "2 x POST /orders, and DELETE /orders/{id} for each" in done.stdout
     assert "GET /orders/{id} as each of 3 users, twice: 14 requests" in done.stdout
-    assert "about 18 requests, so about 4 seconds at the pace" in done.stdout
+    assert "about 20 requests, so about 4 seconds at the pace" in done.stdout
 
 
 def test_a_target_that_is_not_this_machine_is_refused_before_any_request(program: Program) -> None:
@@ -507,7 +507,7 @@ def test_a_page_that_is_no_answer_leaves_a_record_that_is_named(program: Program
     with raw(lambda _: reply(200, b"<html>sign in</html>")) as served:
         done = program.run("run", "--plan", program.plan, "--target", served.target)
     assert done.returncode == 3
-    assert "left behind: order of ann: the answer has no usable id" in done.stdout
+    assert "left behind: order of ann: the answer was 200 and not 201" in done.stdout
     assert "Its marker is" in done.stdout
 
 

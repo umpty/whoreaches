@@ -5,15 +5,17 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlsplit
 
 lazy import yaml
 
 from whoreaches.clean import clean
 from whoreaches.errors import UsageError
-from whoreaches.plan import DECIDE, NAME, PLACEHOLDER, normal
+from whoreaches.plan import DECIDE, NAME, PATH, PLACEHOLDER, find_decide, normal
 
 LARGEST_SPEC: Final = 5 * 1024 * 1024
 HTTP_METHODS: Final = ("get", "post", "put", "patch", "delete")
+MOST_HOPS: Final = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,13 +56,44 @@ def declared(requirements: object) -> str:
     return "required"
 
 
+def resolve(spec: dict[str, object], item: object) -> dict[str, object] | None:
+    """A path item, with a local $ref followed. None when it cannot be read."""
+    for _ in range(MOST_HOPS):
+        if not isinstance(item, dict):
+            return None
+        target = item.get("$ref")
+        if target is None:
+            return item
+        if not isinstance(target, str) or not target.startswith("#/"):
+            return None
+        item = spec
+        for part in target[2:].split("/"):
+            key = part.replace("~1", "/").replace("~0", "~")
+            if not isinstance(item, dict) or key not in item:
+                return None
+            item = item[key]
+    return None
+
+
+def unread(spec: object) -> list[str]:
+    """Paths of the file that could not be read, such as a $ref to another file."""
+    if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
+        return []
+    return [
+        path
+        for path, item in spec["paths"].items()
+        if isinstance(path, str) and path.startswith("/") and resolve(spec, item) is None
+    ]
+
+
 def operations(spec: object) -> list[Operation]:
     if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
         raise UsageError("the file has no paths: it is not an OpenAPI file")
     top = spec.get("security")
     found: list[Operation] = []
-    for path, item in spec["paths"].items():
-        if not isinstance(item, dict) or not isinstance(path, str) or not path.startswith("/"):
+    for path, raw in spec["paths"].items():
+        item = resolve(spec, raw)
+        if item is None or not isinstance(path, str) or not path.startswith("/"):
             continue
         for method in HTTP_METHODS:
             body = item.get(method)
@@ -116,9 +149,32 @@ def write(spec: object, roles: list[str], target: str) -> str:
     rules = ", ".join(f"{quoted(role)} = {quoted(DECIDE)}" for role in roles)
     for one in found:
         lines += ["[[op]]", f"request = {quoted(one.text)}"]
-        if one.has_parameter:
+        if one.has_parameter or one.method != "GET":
             lines.append(f"uses = {quoted(DECIDE)}")
         if one.method != "GET":
             lines += [f"look = {quoted(DECIDE)}", f"json = {quoted(DECIDE)}"]
         lines += [f"declared = {quoted(one.declared)}", f"rules = {{ {rules} }}", ""]
     return "\n".join(lines)
+
+
+def todo(data: dict[str, object]) -> list[str]:
+    """What a plan from `write` still has to say before it can run, line by line."""
+    lines: list[str] = []
+    for seed in data.get("seed") or []:  # type: ignore[attr-defined]
+        places = [place.removeprefix(".") for place in find_decide(seed, "")]
+        lines.append(f"seed {seed['name']}: {', '.join(places)}")
+    for op in data.get("op") or []:  # type: ignore[attr-defined]
+        places = [place.removeprefix(".") for place in find_decide(op, "")]
+        lines.append(f"operation {op['request']}: {', '.join(places)}")
+    return lines
+
+
+def prefix(spec: object) -> str:
+    """The path that the file says that every operation lives under, such as /api/v1."""
+    servers = spec.get("servers") if isinstance(spec, dict) else None
+    first = servers[0] if isinstance(servers, list) and servers else None
+    url = first.get("url") if isinstance(first, dict) else None
+    if not isinstance(url, str):
+        return ""
+    path = urlsplit(url).path.rstrip("/")
+    return path if PATH.fullmatch(path or "/x") and "{" not in path else ""

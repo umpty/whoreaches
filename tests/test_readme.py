@@ -57,11 +57,11 @@ def test_the_plan_of_the_readme_finds_a_leak_of_the_shop(tmp_path: Path) -> None
 def test_every_other_example_of_the_plan_is_a_good_piece_of_one() -> None:
     base = tomllib.loads(blocks("toml")[0] + NOTE)
     extra = [tomllib.loads(text) for text in blocks("toml")[1:]]
-    assert len(extra) == 5
+    assert len(extra) == 6
     for piece in extra:
         merged = {key: base.get(key) for key in base}
         for key, value in piece.items():
-            if key in {"op", "public", "accept"}:
+            if key in {"op", "public", "accept", "known"}:
                 merged[key] = [*(merged.get(key) or []), *value]
             elif key == "agreement":
                 merged["target"] = "https://staging.example.com"
@@ -120,6 +120,9 @@ def test_names_every_key_and_option() -> None:
         "reason",
         "finding",
         "until",
+        "known",
+        "status",
+        "makes_nothing",
     ):
         assert f"`{key}`" in README, key
     assert "[user.ann]" in README

@@ -92,7 +92,7 @@ class Client:
             if answer.status in LIMITED:
                 answer.limited = True
                 self.pace.later(self.retry_after(answer))
-                if sent.method != "GET":
+                if sent.method not in {"GET", "DELETE"}:
                     return answer
                 continue
             break

@@ -86,7 +86,7 @@ export ANN_TOKEN=token-ann BOB_TOKEN=token-bob CLEO_TOKEN=token-cleo SAM_TOKEN=t
 uv run whoreaches run --plan examples/shop.toml --changes
 ```
 
-That is 700 requests, which take about three minutes at the pace of five a second. `--dry-run` tells beforehand how many.
+That is about 720 requests, which take about three minutes at the pace of five a second. `--dry-run` tells beforehand how many.
 
 ### The plan
 
@@ -100,11 +100,11 @@ Every operation says per role what is allowed:
 | `all` | Everything. Nothing can leak |
 | `decide` | Not known yet. The operation is not tested, and the run exits 4 |
 
-`whoreaches init api.yaml --role guest --role user --role admin > access.toml` makes a plan from an OpenAPI file, JSON or YAML, with a rule on `decide` in every cell. It writes down what the file says about signing in under `declared`, and uses that nowhere. There is no option to fill in the rules from what the API does today: a fault would become the rule. A `decide` in a user or a seed stops the run with exit 2.
+`whoreaches init api.yaml --role guest --role user --role admin > access.toml` makes a plan from an OpenAPI file, JSON or YAML, with a rule on `decide` in every cell. It writes down what the file says about signing in under `declared`, and uses that nowhere. There is no option to fill in the rules from what the API does today: a fault would become the rule. `init` says on standard error, line by line, what is still to decide, and which paths of the file it could not read (a `$ref` to another file). The paths of `servers` go in the default `--target`. A `decide` in a user or a seed stops the run with exit 2, and in an operation it gives exit 4.
 
 `whoreaches run --openapi api.yaml` names every operation of the file that the plan does not mention.
 
-A seed makes the data that is searched. `{marker}`, `{phone}` and `{email}` are three forms of one marker, new for every user and every run, so that a field with a format can be searched in its own form. A phone number starts with `+990`, which is no country, and a mail address ends in `@whoreaches.invalid`. `save` keeps values of the answer for the paths and the removal, from a place in the JSON like `id`, `order.id` or `rows[0].id`. `as` limits the users who make one.
+A seed makes the data that is searched. `{marker}`, `{phone}` and `{email}` are three forms of one marker, new for every user and every run, so that a field with a format can be searched in its own form. A phone number starts with `+990`, which is no country, and a mail address ends in `@whoreaches.invalid`. `save` keeps values of the answer for the paths and the removal, from a place in the JSON like `id`, `order.id` or `rows[0].id`. `as` limits the users who make one. `remove` is needed, and its path, like that of every request that changes or removes something, has to hold a value that the seed saved, such as `{id}`: a plan cannot name a record that the run did not make. A seed has to be answered with 201. When your API answers a new record with another status, say `status = 200` in the seed; any other 2xx is not taken for a new record, and it is named, not removed, because it may be one that was there.
 
 An operation that has `uses` is asked once for the record of every owner, by every user. `{id}` and the other saved values are those of the owner. `{marker}` in the question is that of the owner too:
 
@@ -116,6 +116,8 @@ rules = { guest = "none", customer = "own" }
 ```
 
 An answer that repeats the question is no leak: every such operation is asked once with a marker that nobody has, and where that comes back, a marker is not counted.
+
+A `POST` operation that makes records of its own is named under left behind after it ran, because only seeds are removed. Say `makes_nothing = true` in it when it makes none.
 
 An operation that writes changes a fresh record of the owner as every other user, and the owner looks afterwards. It runs only with `--changes`:
 
@@ -137,7 +139,15 @@ reason = "the name of the reviewer is shown under every review"
 request = "GET /reviews"
 ```
 
-A finding that is known can be accepted until a day. It is reported as accepted, and counts again after that day:
+An answer of 200 with content and without a marker, to a role that may get nothing there, decides nothing by itself: it may be the data of somebody else that the seeds did not make. The cell is not tested, unless the answer is empty or the plan says that it is known:
+
+```toml
+[[known]]
+request = "GET /orders/{id}"
+reason = "an order of somebody else answers 200 with an error text"
+```
+
+A finding that is known can be accepted until the end of a day. The fingerprint holds the user, the operation, the places and the owners that were reached, so a finding that grows is a new one, and counts again. An accepted finding is reported as accepted, and counts again after that day:
 
 ```toml
 [[accept]]
@@ -152,7 +162,7 @@ until = 2027-02-01
 |---|---|
 | `-`, `own`, `team`, `all` | What the plan says, and no marker beyond it was found |
 | `OWN!`, `TEAM!`, `ALL!` | A marker of this kind of owner was found where the plan does not allow it |
-| `less` | A role that may see or change something was refused, or answered without it. Told as a note. It does not change the exit code |
+| `less` | A role that may see or change something was refused, or answered without it. Told under the table as `less:`. It does not change the exit code |
 | `?` | Not tested. The reason is under the table |
 
 | Exit code | Means |
@@ -167,8 +177,10 @@ With several of them, 1 goes before 3 and 3 before 4. After a signal the code is
 
 Not tested is never good. It is the case when:
 
-- a seed could not be made, or its marker was not seen by anybody who may see it. A search index that lags is waited for, up to `wait` seconds;
-- nothing showed that the credentials of a user are accepted: no record was made by them and no marker of the data was seen by them. A token that is wrong looks like that;
+- a seed could not be made, or its marker was not seen by anybody who may see it. A search index that lags is waited for, up to `wait` seconds. A marker that is only the question coming back does not count as seen;
+- a list was not read further than its first page, because pages are not followed: a role of which no user saw anything that it may see in a list is not tested, and an answer of more than 1 MiB is not read at all;
+- a role that may get nothing was answered 200 with content and without a marker, and the plan does not call that known;
+- nothing showed that the credentials of a user are accepted: data that a request without credentials does not get was never seen by them. A record that they made does not count, because many APIs let anybody make one. A token that is wrong looks like that;
 - the answer is 404 for everything, or the server limits the rate;
 - an answer is a redirect, a 5xx, a 400 or anything else that decides nothing;
 - the owner could not look at a record that was changed, or no role was seen changing anything, so that a change could not be noticed;
@@ -201,6 +213,8 @@ A leak in the table is shown once for every user and operation, with all the own
 
 Use a test environment. A run makes records with the seeds, one for every user that the seed names, and removes them again with `remove`. Nothing else is written without `--changes`. With it, an operation that writes is tried on fresh records that the run made for it, one for every pair of users, and each is removed afterwards. A real record is never named in a request. No answer is printed or kept: of an answer only the values that `save` names go in the journal, and a report has paths, names of users, and the markers that the run made. In a path a key is shown when it is a plain word, letters and underscores with at most two digits at the end. Any other key is written as `{key}`, so that ids, addresses and tokens used as keys stay out.
 
+What is left over is named at the end of every run, also after an error or a signal, and a 404 on a removal is a record that is left unless the run saw it deleted itself.
+
 Every record is written down in a journal before the next step, in `$XDG_STATE_HOME/whoreaches`, readable by the owner only. A run that is stopped by a signal removes what it made and still reports. After `kill -9` or a power cut, the next `run` is refused until the records are removed:
 
 ```sh
@@ -213,7 +227,22 @@ Tokens come from the environment and are never in the plan, in the options, in a
 
 ### What it does not find
 
-GraphQL and gRPC, endpoints that are not in the plan, other weaknesses, and a field that a role may not see in its own record. A marker that the application changes on the way in, such as a phone number that is stored with other digits, is not found: look at the marker kinds in the finding. A leak that depends on data that the seeds do not make is not found either, and the table shows what was tested.
+GraphQL and gRPC, endpoints that are not in the plan, other weaknesses, and a field that a role may not see in its own record. Base64 is searched for the text marker only, not for the phone number or a marker in capitals, and not inside a JWT. Data that the seeds did not make is not found by its marker, so an answer with such data is called not tested, not fine. A marker that the application changes on the way in, such as a phone number that is stored with other digits, is not found: look at the marker kinds in the finding. A leak that depends on data that the seeds do not make is not found either, and the table shows what was tested.
+
+### Other tools
+
+[AuthScope](https://github.com/TroubieD3v/AuthScope) (MIT, Python, a web interface, read from its own documentation and not run here) tests the same kind of fault, and does more than whoreaches in places: it imports OpenAPI and Postman, checks the fields that a role may not see in an object, checks tenants, and writes HTML, Markdown and pytest reports. It works on objects that exist already: you say that order 101 belongs to alice, and it compares what bob gets with what alice gets, by id and fields. When it cannot place a 200, it says "needs review".
+
+whoreaches makes its own records with a marker in them, so it needs no ids and no existing data, and it removes what it made. A marker that turns up anywhere in an answer is the proof: in a list, a search, an extra field, an error text, a header, a base64 cursor, a cache. What it does not find is data that its own records do not hold. Take AuthScope when the objects are there already and you want a policy per endpoint with a screen to read it. Take whoreaches when you can fill a test environment with your own data in a pipeline, and want leaks found wherever they show.
+
+| | whoreaches | AuthScope |
+|---|---|---|
+| Data | Made by the run, with markers, and removed again | Objects that exist, named in the configuration |
+| Proof | A marker of another user in the answer | The id and fields of the owner's object in the answer |
+| Lists, search, errors, headers | Searched everywhere | Lists and objects |
+| Fields a role may not see | No | Yes |
+| Tenants, Postman, a screen | No | Yes |
+| Writes | On records that it made | Only with `--allow-mutating`, on named objects |
 
 ## Configuration
 
@@ -227,9 +256,10 @@ GraphQL and gRPC, endpoints that are not in the plan, other weaknesses, and a fi
 | `ca` | | A file with the certificate of your own authority. A Windows path goes between single quotes |
 | `agreement` | | See above |
 | `user.<name>` | | `role`, `team`, and `header` with `value`, or `anonymous` set to `true`. `value` has to take the secret from `{env:NAME}` and be at least 8 characters |
-| `seed` | | `name`, `request`, `json` or `body`, `headers`, `save`, `remove`, `as`, `remove_as` |
-| `op` | | `request`, `rules` (one for every role), `uses`, `json`, `body`, `headers`, `look`, `wait`, `declared` |
+| `seed` | | `name`, `request`, `json` or `body`, `headers`, `save`, `remove`, `as`, `remove_as`, `status` |
+| `op` | | `request`, `rules` (one for every role), `uses`, `json`, `body`, `headers`, `look`, `wait`, `declared`, `makes_nothing` |
 | `public` | | `field`, `reason`, `request` |
+| `known` | | `request`, `reason` |
 | `accept` | | `finding`, `reason`, `until` |
 
 `{env:NAME}` goes in a header and in a value. The other placeholders are `{marker}`, `{phone}`, `{email}`, `{user}`, `{change}` in a write, and the names of `save`. In a path and a form a value is escaped, and a value of an answer that has a line break is not used.

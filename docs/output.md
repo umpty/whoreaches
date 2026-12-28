@@ -23,7 +23,7 @@
 | `notes` | Accepted findings that ended or were not found |
 | `stopped` | Why the run could not go on, or null |
 
-A cell has `state` `ok`, `less`, `untested` or `leak`. `seen` is the widest kind of owner whose marker was found there: `own`, `team` or `all`.
+A cell has `state` `ok`, `less`, `untested` or `leak`, the `reasons` that it was not tested, and `less`: what a role got that is less than the plan allows. `seen` is the widest kind of owner whose marker was found there: `own`, `team` or `all`.
 
 A finding has:
 
