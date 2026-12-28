@@ -5,6 +5,7 @@ held before. Needs Docker and takes about six minutes.
 """
 
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,9 @@ from tests.expected import EXPECTED, INITIAL
 
 ROOT = Path(__file__).parent.parent
 IMAGE = "whoreaches-lab"
+STATE = (
+    "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8000/_state').read().decode())"
+)
 SCRIPT = """
 export ANN_TOKEN=$(python -c 'import secrets; print(secrets.token_urlsafe(18))')
 export BOB_TOKEN=$(python -c 'import secrets; print(secrets.token_urlsafe(18))')
@@ -28,13 +32,23 @@ for faults in all none; do
   python -c 'import time; time.sleep(1)'
   whoreaches run --plan /lab/shop.toml --changes --json > /tmp/$faults.json
   echo "$faults $?" >> /tmp/codes
-  python -c 'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:8000/_state").read().decode())' > /tmp/$faults.state
+  python -c "$STATE" > /tmp/$faults.state
   kill $server
   wait $server
 done
-python -c 'import json; print(json.dumps({"codes": open("/tmp/codes").read().split(),
-  "all": json.load(open("/tmp/all.json")), "none": json.load(open("/tmp/none.json")),
-  "states": [open("/tmp/all.state").read(), open("/tmp/none.state").read()]}))'
+python - <<'PYTHON'
+import json
+
+def load(name):
+    return json.load(open(f"/tmp/{name}.json"))
+
+print(json.dumps({
+    "codes": open("/tmp/codes").read().split(),
+    "all": load("all"),
+    "none": load("none"),
+    "states": [open("/tmp/all.state").read(), open("/tmp/none.state").read()],
+}))
+PYTHON
 """
 
 
@@ -61,7 +75,7 @@ def main() -> int:
         IMAGE,
         "sh",
         "-c",
-        SCRIPT,
+        f"STATE={shlex.quote(STATE)}\n{SCRIPT}",
     )
     result = json.loads(out.splitlines()[-1])
     faulty, clean = result["all"], result["none"]

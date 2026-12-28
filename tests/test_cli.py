@@ -12,6 +12,9 @@ from tests.harness import WATCHWORD, serving
 from tests.program import SCRIPT, Program, kill, wait_for
 from tests.servers import free_port
 
+from whoreaches.clean import Secrets
+from whoreaches.cli import Audit, shown, write_file
+
 INITIAL = {"orders": 3, "notes": 1, "reviews": 1}
 
 
@@ -353,7 +356,7 @@ def test_a_run_that_was_killed_leaves_a_journal_and_clean_removes_it(program: Pr
         process.communicate(timeout=30)
         refused = program.run("run", "--plan", program.plan, "--target", target)
         assert refused.returncode == 2
-        assert f"whoreaches clean --plan {program.plan}" in refused.stderr
+        assert f"whoreaches clean --plan {program.plan} --target {target}" in refused.stderr
         cleaned = program.run("clean", "--plan", program.plan, "--target", target)
         told = [line for line in cleaned.stdout.splitlines() if line.startswith("left behind:")]
         left = counts(served)["orders"] - INITIAL["orders"]
@@ -411,3 +414,16 @@ def test_the_pace_is_at_most_five_a_second(program: Program) -> None:
         times = [stamp for stamp, *_ in served.shop.log]
     assert len(times) > 12
     assert all(times[i + 5] - times[i] >= 0.95 for i in range(len(times) - 5))
+
+
+def test_the_output_is_masked_where_a_secret_got_into_a_name(tmp_path: Path) -> None:
+    secrets = Secrets()
+    secrets.add("Bearer abcdefghij123456")
+    assert shown("a user abcdefghij123456\nb", secrets) == "a user ***\nb"
+    sarif, audit = tmp_path / "out.sarif", tmp_path / "audit.log"
+    write_file(sarif, '{"a": "abcdefghij123456"}', secrets)
+    assert sarif.read_text() == '{"a": "***"}'
+    log = Audit(audit, secrets, "http://x")
+    log("read ann GET /o/abcdefghij123456 200")
+    log.close()
+    assert "abcdefghij123456" not in audit.read_text()

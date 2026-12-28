@@ -3,6 +3,7 @@ import contextlib
 import datetime
 import errno
 import os
+import shlex
 import signal
 import ssl
 import sys
@@ -189,15 +190,20 @@ def run_command(args: argparse.Namespace) -> int:
     if left_over(path) or path.exists():
         raise UsageError(
             "records of an earlier run are left behind. Remove them with: "
-            f"{PROGRAM} clean --plan {clean(str(args.plan))}"
+            f"{PROGRAM} clean --plan {shlex.quote(clean(str(args.plan)))}"
+            + (f" --target {shlex.quote(clean(args.target))}" if args.target else "")
         )
     journal = Journal(path)
-    audit = audit_to(args.audit, secrets, target.text)
+    audit = Audit(args.audit, secrets, target.text) if args.audit else None
     client = connect(plan, target, addresses)
     engine = Engine(
         plan, client, environment, journal, Settings(args.changes, today, time.sleep, audit)
     )
-    signalled = execute(engine)
+    try:
+        signalled = execute(engine)
+    finally:
+        if audit is not None:
+            audit.close()
     result = engine.result
     kept, accepted, notes = split_accepted(result.findings, plan.accept, today())
     missing = (
@@ -225,17 +231,21 @@ def run_command(args: argparse.Namespace) -> int:
     return report.exit_code(summary)
 
 
-def audit_to(path: Path | None, secrets: Secrets, target: str):  # type: ignore[no-untyped-def]
-    if path is None:
-        return None
-    stream = os.fdopen(open_private(path, append=True), "a")
+class Audit:
+    """One line for every request, in a file that only the owner can read."""
 
-    def write(line: str) -> None:
+    def __init__(self, path: Path, secrets: Secrets, target: str) -> None:
+        self.stream = os.fdopen(open_private(path, append=True), "a")
+        self.secrets = secrets
+        self.target = target
+
+    def __call__(self, line: str) -> None:
         stamp = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
-        stream.write(f"{stamp} {secrets.show(f'{target} {line}')}\n")
-        stream.flush()
+        self.stream.write(f"{stamp} {self.secrets.show(f'{self.target} {line}')}\n")
+        self.stream.flush()
 
-    return write
+    def close(self) -> None:
+        self.stream.close()
 
 
 def execute(engine: Engine) -> int | None:

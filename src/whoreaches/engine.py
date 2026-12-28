@@ -272,15 +272,17 @@ class Engine:
                 "its marker would be seen"
             )
         started = time.monotonic()
+        last = "no answer"
         while True:
             for reader in readers:
                 answer, hits = self.see(Ask(number, op, reader, owner, record))
                 if succeeded(answer.status) and any(self.is_of(h, owner, record) for h in hits):
                     return None
+                last = str(answer.fault or answer.status)
             if time.monotonic() - started >= op.wait:
                 return (
                     f"{', '.join(user.name for user in readers)} did not see the marker of "
-                    f"{owner.name} ({answer.fault or answer.status}), so a leak could not be seen"
+                    f"{owner.name} ({last}), so a leak could not be seen"
                 )
             self.settings.sleep(POLL)
 

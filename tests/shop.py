@@ -312,43 +312,56 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"orders": [view(r) for r in rows]})
 
     def note(self, method: str, row: Row | None, me: str | None, role: str | None) -> None:
-        shop = self.shop
         if me is None:
             self.reply(401, {"error": "sign in"})
-            return
-        if row is None:
+        elif row is None:
             self.reply(404, {"error": "not found"})
+        elif self.broken(method):
             return
-        mine = row["owner"] == me
-        if "notes-500" in shop.faults and method == "GET":
-            self.reply(500, {"error": "boom"})
-        elif "patch-500" in shop.faults and method == "PATCH":
-            self.reply(500, {"error": "boom"})
-        elif "patch-ignored" in shop.faults and method == "PATCH":
-            self.reply(200, {"ok": True})
         elif method == "GET":
-            if role in {"support", "admin"} or mine:
+            if role in {"support", "admin"} or row["owner"] == me:
                 self.reply(200, view(row))
             else:
                 self.reply(404, {"error": "not found"})
         elif method == "PATCH":
-            wide = "patch-other" in shop.faults and role in {"support", "customer"}
-            if mine or role == "admin" or wide:
-                self.change(row)
-                self.reply(200, view(row))
-                return
-            if "patch-refused-but-done" in shop.faults and role == "customer":
-                self.change(row)
-            self.reply(403, {"error": "forbidden"})
+            self.patch(row, me, role)
         elif method == "DELETE":
-            if mine or role == "admin" or ("delete-other" in shop.faults and role == "customer"):
-                with shop.lock:
-                    del shop.rows["notes"][int(str(row["id"]))]
+            if self.may_delete(row, me, role):
+                with self.shop.lock:
+                    del self.shop.rows["notes"][int(str(row["id"]))]
                 self.reply(204, b"")
             else:
                 self.reply(403, {"error": "forbidden"})
         else:
             self.reply(405, {"error": "method"})
+
+    def broken(self, method: str) -> bool:
+        faults = self.shop.faults
+        failing = ("notes-500" in faults and method == "GET") or (
+            "patch-500" in faults and method == "PATCH"
+        )
+        if failing:
+            self.reply(500, {"error": "boom"})
+        elif "patch-ignored" in faults and method == "PATCH":
+            self.reply(200, {"ok": True})
+        else:
+            return False
+        return True
+
+    def may_delete(self, row: Row, me: str, role: str | None) -> bool:
+        wide = "delete-other" in self.shop.faults and role == "customer"
+        return row["owner"] == me or role == "admin" or wide
+
+    def patch(self, row: Row, me: str, role: str | None) -> None:
+        faults = self.shop.faults
+        wide = "patch-other" in faults and role in {"support", "customer"}
+        if row["owner"] == me or role == "admin" or wide:
+            self.change(row)
+            self.reply(200, view(row))
+            return
+        if "patch-refused-but-done" in faults and role == "customer":
+            self.change(row)
+        self.reply(403, {"error": "forbidden"})
 
     def change(self, row: Row) -> None:
         with self.shop.lock:
