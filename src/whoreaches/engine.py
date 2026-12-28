@@ -271,16 +271,16 @@ class Engine:
                 f"no role may see the data of {owner.name} here, so nothing shows that "
                 "its marker would be seen"
             )
-        ask = Ask(number, op, readers[0], owner, record)
         started = time.monotonic()
         while True:
-            answer, hits = self.see(ask)
-            if succeeded(answer.status) and any(self.is_of(hit, owner, record) for hit in hits):
-                return None
+            for reader in readers:
+                answer, hits = self.see(Ask(number, op, reader, owner, record))
+                if succeeded(answer.status) and any(self.is_of(h, owner, record) for h in hits):
+                    return None
             if time.monotonic() - started >= op.wait:
                 return (
-                    f"{ask.reader.name} did not see the marker of {owner.name} "
-                    f"({answer.fault or answer.status}), so a leak could not be seen"
+                    f"{', '.join(user.name for user in readers)} did not see the marker of "
+                    f"{owner.name} ({answer.fault or answer.status}), so a leak could not be seen"
                 )
             self.settings.sleep(POLL)
 

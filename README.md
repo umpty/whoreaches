@@ -62,7 +62,19 @@ export ANN_TOKEN=... BOB_TOKEN=...
 whoreaches run --plan access.toml
 ```
 
-OUTPUT
+```
+whoreaches 0.1.0, http://127.0.0.1:8000, 2 operations, 3 users, 26 requests
+
+                  guest  customer
+GET /orders/{id}  -      own
+GET /orders       -      ALL!
+
+LEAK GET /orders as ann contains the marker of bob in orders[4].items[0].customer.phone (digits), orders[4].items[0].customer.mail (text) and 1 more (status 200) [27774b7cef8b]
+LEAK GET /orders as bob contains the marker of ann in orders[3].items[0].customer.phone (digits), orders[3].items[0].customer.mail (text) and 1 more (status 200) [c52ee79d57f7]
+2 leaks
+```
+
+The status of both answers is 200. The marker that was planted in the data of bob is in the list of ann, in the phone number, the mail address and the note. `[27774b7cef8b]` names the finding in `[[accept]]`, and the exit code is 1.
 
 `examples/shop.toml` is a plan for a whole small API with five users, three kinds of data and nine operations, and `tests/shop.py` is that API, with fifteen faults that can be switched on one by one:
 

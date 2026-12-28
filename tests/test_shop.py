@@ -5,29 +5,10 @@ from pathlib import Path
 
 import pytest
 from tests import harness, shop
+from tests.expected import EXPECTED, INITIAL
 from tests.harness import EXAMPLE, serving
 
 from whoreaches import report
-
-INITIAL = {"orders": 3, "notes": 1, "reviews": 1}
-SEARCH = "GET /orders/search?q={marker}"
-EXPECTED: dict[str, tuple[str, set[str]]] = {
-    "order-by-id": ("GET /orders/{id}", {"ann", "bob", "cleo"}),
-    "list-all": ("GET /orders", {"ann", "bob", "cleo"}),
-    "search-wide": (SEARCH, {"ann", "bob", "cleo"}),
-    "invoice-extra-field": ("GET /orders/{id}/invoice", {"bob", "cleo"}),
-    "error-message": ("GET /orders/{id}", {"ann", "bob", "cleo"}),
-    "cache": ("GET /orders/{id}/invoice", {"ann", "bob", "cleo", "guest"}),
-    "guest-read": ("GET /orders/{id}", {"guest"}),
-    "team-wide": ("GET /teams/{team}/orders", {"ann", "bob", "cleo"}),
-    "patch-other": ("PATCH /notes/{id}", {"ann", "bob", "cleo", "sam"}),
-    "patch-refused-but-done": ("PATCH /notes/{id}", {"ann", "bob", "cleo"}),
-    "delete-other": ("DELETE /notes/{id}", {"ann", "bob", "cleo"}),
-    "header-leak": ("GET /orders/{id}", {"ann", "bob", "cleo"}),
-    "cursor": ("GET /orders", {"ann", "bob", "cleo"}),
-    "invoice-uppercase": ("GET /orders/{id}/invoice", {"bob", "cleo"}),
-    "review-text": ("GET /reviews", {"ann", "bob", "cleo", "guest"}),
-}
 
 
 def counts(served: harness.Served) -> dict[str, int]:
@@ -218,3 +199,67 @@ def test_json_names_every_cell_and_finding() -> None:
         "reasons": [],
     }
     assert {f["reader"] for f in document["findings"]} == {"ann", "bob", "cleo"}
+
+
+def run_with(quirk: str, plan: Path = EXAMPLE) -> report.Summary:
+    with serving({quirk}) as served:
+        summary, _ = harness.run(plan, served.port)
+        assert counts(served) == INITIAL
+    return summary
+
+
+def states(summary: report.Summary, operation: str) -> dict[str, set[str]]:
+    number = [op.text for op in summary.plan.ops].index(operation)
+    return {
+        role: {
+            cell.state
+            for (n, name), cell in summary.result.cells.items()
+            if n == number and name == role
+        }
+        for role in summary.plan.roles
+    }
+
+
+def test_a_role_that_is_refused_where_the_plan_allows_it_is_told_and_no_fault() -> None:
+    summary = run_with("no-staff-orders")
+    assert states(summary, "GET /orders/{id}")["support"] == {"less"}
+    assert states(summary, "GET /orders/{id}")["admin"] == {"less"}
+    assert summary.kept == []
+    assert report.exit_code(summary) == report.CLEAN
+    assert "less" in report.table(summary)[1]
+
+
+def test_an_answer_that_decides_nothing_is_not_tested() -> None:
+    summary = run_with("orders-500")
+    assert states(summary, "GET /orders/{id}")["customer"] == {"untested"}
+    assert report.exit_code(summary) == report.NOT_TESTED
+    assert any(
+        "the answer was 500, which decides nothing" in why for why in report.reasons(summary)
+    )
+
+
+def test_a_write_that_is_answered_with_an_error_is_not_tested() -> None:
+    summary = run_with("patch-500")
+    patched = states(summary, "PATCH /notes/{id}")
+    assert patched["customer"] == {"untested"}
+    assert report.exit_code(summary) == report.NOT_TESTED
+
+
+def test_a_write_that_changes_nothing_is_told_and_proves_nothing() -> None:
+    summary = run_with("patch-ignored")
+    patched = states(summary, "PATCH /notes/{id}")
+    assert patched["customer"] == {"untested"}
+    assert any("no role was seen changing a record" in why for why in report.reasons(summary))
+    assert summary.kept == []
+    assert report.exit_code(summary) == report.NOT_TESTED
+
+
+def test_a_record_that_the_owner_cannot_look_at_is_not_tested(tmp_path: Path) -> None:
+    plan = tmp_path / "plan.toml"
+    plan.write_text("wait = 0\n" + EXAMPLE.read_text())
+    summary = run_with("notes-500", plan)
+    for operation in ("GET /notes/{id}", "PATCH /notes/{id}", "DELETE /notes/{id}"):
+        assert states(summary, operation)["customer"] == {"untested"}, operation
+    reasons = " ".join(report.reasons(summary))
+    assert "did not see the marker of" in reasons
+    assert "could not look at the new record" in reasons

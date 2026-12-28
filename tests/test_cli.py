@@ -74,7 +74,8 @@ def test_a_leaking_api_is_exit_1_with_the_marker_and_the_place(program: Program)
     assert "ALL!" in done.stdout
     assert "LEAK GET /orders/" in done.stdout
     assert "contains the marker of bob in" in done.stdout
-    assert "(digits, status 200)" in done.stdout or "(text, status 200)" in done.stdout
+    assert "(digits)" in done.stdout
+    assert "(status 200)" in done.stdout
 
 
 def test_no_token_is_in_any_output(program: Program, tmp_path: Path) -> None:

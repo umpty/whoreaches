@@ -32,7 +32,15 @@ FAULTS = (
     "invoice-uppercase",
     "review-text",
 )
-QUIRKS = ("soft-errors", "status-403")
+QUIRKS = (
+    "soft-errors",
+    "status-403",
+    "no-staff-orders",
+    "orders-500",
+    "patch-500",
+    "patch-ignored",
+    "notes-500",
+)
 USERS: dict[str, tuple[str, str | None]] = {
     "ann": ("customer", "north"),
     "bob": ("customer", "south"),
@@ -210,6 +218,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(401, {"error": "sign in"})
             return
         extra = {"X-Owner": mail(row)} if "header-leak" in faults and row["owner"] != me else {}
+        if "no-staff-orders" in faults and staff and row["owner"] != me:
+            self.reply(404, {"error": "not found"})
+            return
+        if "orders-500" in faults and me is not None and row["owner"] != me and not staff:
+            self.reply(500, {"error": "boom"})
+            return
         if staff or row["owner"] == me or "order-by-id" in faults or me is None:
             self.reply(200, view(row), extra)
         elif "error-message" in faults:
@@ -306,7 +320,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not found"})
             return
         mine = row["owner"] == me
-        if method == "GET":
+        if "notes-500" in shop.faults and method == "GET":
+            self.reply(500, {"error": "boom"})
+        elif "patch-500" in shop.faults and method == "PATCH":
+            self.reply(500, {"error": "boom"})
+        elif "patch-ignored" in shop.faults and method == "PATCH":
+            self.reply(200, {"ok": True})
+        elif method == "GET":
             if role in {"support", "admin"} or mine:
                 self.reply(200, view(row))
             else:
