@@ -1,0 +1,17 @@
+.coveragerc
+.editorconfig
+.gitattributes
+.github/dependabot.yml
+.github/installed.jq
+.github/licenses.jq
+.github/managed
+.github/recorded.jq
+.github/workflows/ci.yml
+.github/workflows/release.yml
+.github/workflows/tag.yml
+.python-version
+LICENSE
+Makefile
+mypy.ini
+pytest.toml
+ruff.toml
