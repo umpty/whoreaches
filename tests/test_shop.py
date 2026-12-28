@@ -263,3 +263,31 @@ def test_a_record_that_the_owner_cannot_look_at_is_not_tested(tmp_path: Path) ->
     reasons = " ".join(report.reasons(summary))
     assert "did not see the marker of" in reasons
     assert "could not look at the new record" in reasons
+
+
+def test_a_user_who_makes_nothing_is_tested_when_the_data_of_others_shows_that_the_token_works(
+    tmp_path: Path,
+) -> None:
+    plan = tmp_path / "plan.toml"
+    plan.write_text(
+        EXAMPLE.read_text().replace("[[seed]]", '[[seed]]\nas = ["ann", "bob", "cleo", "root"]')
+    )
+    with serving(set()) as served:
+        summary, _ = harness.run(plan, served.port)
+    assert summary.kept == []
+    assert {c.state for (_, role), c in summary.result.cells.items() if role == "support"} == {"ok"}
+
+
+def test_a_user_who_makes_nothing_and_is_always_refused_is_not_tested(tmp_path: Path) -> None:
+    plan = tmp_path / "plan.toml"
+    plan.write_text(
+        EXAMPLE.read_text().replace("[[seed]]", '[[seed]]\nas = ["ann", "bob", "cleo", "root"]')
+    )
+    wrong = {**harness.ENVIRONMENT, "SAM_TOKEN": "a-token-that-is-wrong"}
+    with serving(set()) as served:
+        summary, _ = harness.run(plan, served.port, environment=wrong)
+    assert report.exit_code(summary) == report.NOT_TESTED
+    cells = summary.result.cells.items()
+    assert {c.state for (_, role), c in cells if role == "support"} == {"untested"}
+    assert {c.state for (_, role), c in cells if role == "admin"} == {"ok"}
+    assert any("sam: nothing showed that the credentials" in why for why in report.reasons(summary))

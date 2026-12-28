@@ -166,7 +166,8 @@ With several of them, 1 goes before 3 and 3 before 4. After a signal the code is
 Not tested is never good. It is the case when:
 
 - a seed could not be made, or its marker was not seen by anybody who may see it. A search index that lags is waited for, up to `wait` seconds;
-- a token is refused every time (401), or the answer is 404 for everything, or the server limits the rate;
+- nothing showed that the credentials of a user are accepted: no record was made by them and no marker of the data was seen by them. A token that is wrong looks like that;
+- the answer is 404 for everything, or the server limits the rate;
 - an answer is a redirect, a 5xx, a 400 or anything else that decides nothing;
 - the owner could not look at a record that was changed, or no role was seen changing anything, so that a change could not be noticed;
 - the plan says `decide`, or has no rule for an operation of the OpenAPI file;

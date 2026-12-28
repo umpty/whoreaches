@@ -62,8 +62,7 @@ class Engine:
         self.finder = Finder()
         self.result = Result()
         self.records: dict[tuple[str, str], Record] = {}
-        self.refusals: dict[str, int] = {}
-        self.answers: dict[str, int] = {}
+        self.proved: set[str] = set()
         self.reasons: dict[tuple[str, str], str] = {}
         self.fresh: list[Record] = []
         self.echoed: dict[tuple[str, str], set[str]] = {}
@@ -139,10 +138,6 @@ class Engine:
     def send(self, user: User, request: Request, values: Mapping[str, str], check: str) -> Answer:
         sent = self.build(request, user, values)
         answer = self.client.send(sent)
-        if answer.status == UNAUTHORIZED:
-            self.refusals[user.name] = self.refusals.get(user.name, 0) + 1
-        elif answer.status is not None:
-            self.answers[user.name] = self.answers.get(user.name, 0) + 1
         shown = answer.status if answer.status is not None else (answer.fault or "no answer")
         if self.settings.audit is not None:
             self.settings.audit(f"{check} {user.name} {sent.method} {sent.path} {shown}")
@@ -183,6 +178,7 @@ class Engine:
             document: object = json.loads(answer.body)
         except ValueError, RecursionError:
             document = None
+        self.proved.add(owner.name)
         for name, place in seed.save:
             value = extract(document, place)
             if value is None:
@@ -342,6 +338,8 @@ class Engine:
             holder = self.plan.user(hit.mark.owner)
             seen.add(holder.name)
             if allowed(ask.level, ask.reader, holder):
+                if succeeded(status) and not self.is_public(ask.op, hit):
+                    self.proved.add(ask.reader.name)
                 continue
             if self.is_public(ask.op, hit):
                 self.result.public.append((ask.op.text, hit.normal, holder.name))
@@ -427,11 +425,15 @@ class Engine:
             cell.level = finding.level
 
     def judge_credentials(self) -> None:
+        """A user whose credentials were never seen to work was perhaps tested as a guest."""
         for user in self.signed_in():
-            if self.refusals.get(user.name) and not self.answers.get(user.name):
-                for number in range(len(self.plan.ops)):
-                    cell = self.result.cell(number, user.role)
-                    if cell.state != "leak":
-                        cell.note(
-                            "untested", f"{user.name}: the credentials were refused every time"
-                        )
+            if user.name in self.proved:
+                continue
+            for number in range(len(self.plan.ops)):
+                cell = self.result.cell(number, user.role)
+                if cell.state != "leak":
+                    cell.note(
+                        "untested",
+                        f"{user.name}: nothing showed that the credentials are accepted, because "
+                        "no record was made and no marker of the data was seen",
+                    )
