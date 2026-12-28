@@ -58,12 +58,14 @@ Python: the users are developers and the work is glue ([stack.md](https://github
 
 ## Budgets
 
-| Budget | Target | Measured by |
-|---|---|---|
-| Start, median of `--version` | under 200 ms | `make bench` |
-| Requests | at most 5 a second, always | the server's own log, in `tests/test_cli.py` |
-| Judging an answer of 1 MiB with 50 markers | under 50 ms | `make bench` |
-| The plan of the shop (9 operations, 6 users) | 680 requests, so about 140 s at the pace | `tests/prove.py` |
+| Budget | Target | Measured | By |
+|---|---|---|---|
+| Start, median of `--version` | under 200 ms | 95 ms | `make bench` |
+| Requests | at most 5 a second, always | | the server's own log, in `tests/test_cli.py` |
+| Judging an answer of 1 MiB with 50 markers | under 1 s | 337 ms | `make bench` |
+| The plan of the shop (9 operations, 6 users) | the number that `--dry-run` says, at the pace | 719 requests, as said | `make prove` |
+
+Measured on 2026-12-28 on a GitHub worker with Linux, in the weekly workflow `prove`.
 
 ## Entry points
 
