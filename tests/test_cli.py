@@ -459,7 +459,7 @@ def test_a_server_with_a_certificate_of_its_own_authority_is_tested(
     program: Program, authority: tuple[ssl.SSLContext, Path]
 ) -> None:
     context, ca = authority
-    program.plan.write_text(f'ca = "{ca}"\n{program.plan.read_text()}')
+    program.plan.write_text(f"ca = {json.dumps(str(ca))}\n{program.plan.read_text()}")
     with serving({"order-by-id"}, context=context) as served:
         done = program.run(
             "run", "--plan", program.plan, "--target", f"https://localhost:{served.port}"
