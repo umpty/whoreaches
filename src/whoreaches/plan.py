@@ -37,9 +37,11 @@ FORBIDDEN_HEADERS: Final = {
     "from",
 }
 MARKS: Final = ("marker", "phone", "email")
+USERINFO: Final = re.compile(r"(://)[^/\s@]*@")
 MOST_USERS: Final = 40
 MOST_OPS: Final = 300
 MOST_SHOWN: Final = 6
+OK: Final = range(200, 300)
 MOST_DEPTH: Final = 32
 SHORTEST_TOKEN: Final = 8
 
@@ -108,6 +110,7 @@ class Seed:
     remove: Request | None
     remove_as: str | None
     owners: tuple[str, ...] | None
+    status: tuple[int, ...] = (201,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +123,7 @@ class Op:
     line: int
     declared: str | None = None
     pending: bool = False
+    makes_nothing: bool = False
 
     @property
     def text(self) -> str:
@@ -138,6 +142,12 @@ class Public:
     field: str
     reason: str
     request: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Known:
+    request: str
+    reason: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +172,7 @@ class Plan:
     ops: tuple[Op, ...]
     public: tuple[Public, ...]
     accept: tuple[Accept, ...]
+    known: tuple[Known, ...]
     agreement: Agreement | None
     limits: Limits
     contact: str | None
@@ -303,13 +314,20 @@ def find_decide(value: object, name: str) -> list[str]:
     return found
 
 
+def hide_user(text: str) -> str:
+    """The text without the password of an address in it, and written out safely."""
+    return clean(USERINFO.sub(r"\1***@", text))
+
+
 def parse_target(text: str) -> Target:
     try:
         parts = urlsplit(text)
         port = parts.port
         host = parts.hostname
     except ValueError:
-        raise UsageError(f"{clean(text)} is not an address") from None
+        raise UsageError(f"{hide_user(text)} is not an address") from None
+    if port == 0:
+        raise UsageError("the port of the target is 0, which is no port")
     if parts.scheme not in {"http", "https"} or not host:
         raise UsageError("the target has to start with http:// or https:// and name a host")
     if parts.username or parts.password:
@@ -415,17 +433,38 @@ def parse_seed(data: Table, taken: set[str], environment: set[str]) -> Seed:
     base = {*MARKS, "user"}
     make = parse_request(data, data.need_text("request"), label, base, environment)
     save = parse_saves(data.table("save"), label)
+    saved = {key for key, _ in save}
     remove_text = data.text("remove")
-    remove = None
-    if remove_text is not None:
-        saved = {key for key, _ in save}
-        remove = Request(*pair(remove_text, f"{label}.remove", WRITES, base | saved, environment))
+    if remove_text is None:
+        raise UsageError(f"{label} has no remove, so what it makes could never be removed")
+    remove = Request(*pair(remove_text, f"{label}.remove", WRITES, base | saved, environment))
+    names_record(remove.path, saved, f"{label}.remove")
     owners = owners_of(data.raw("as"), label)
     remove_as = data.text("remove_as")
+    status = statuses(data.raw("status"), label)
     data.done()
     if make.method == "GET":
         raise UsageError(f"{label} has to make something, with POST, PUT or PATCH")
-    return Seed(name, make, save, remove, remove_as, owners)
+    return Seed(name, make, save, remove, remove_as, owners, status)
+
+
+def statuses(value: object, label: str) -> tuple[int, ...]:
+    if value is None:
+        return (201,)
+    found = value if isinstance(value, list) else [value]
+    numbers = tuple(one for one in found if isinstance(one, int) and one in OK)
+    if not found or len(numbers) != len(found):
+        raise UsageError(f"{label}.status is a status from 200 to 299, or a list of them")
+    return numbers
+
+
+def names_record(path: str, saved: set[str], label: str) -> None:
+    """A request that changes or removes has to name a record that the run made itself."""
+    if not any(name in saved or name in MARKS for name in names_in(path)):
+        raise UsageError(
+            f"{label} names no record that the run made: its path holds no value that the "
+            "seed saves, such as {id}"
+        )
 
 
 def pair(
@@ -505,12 +544,19 @@ def parse_op(data: Table, context: Context, line: int) -> Op:
         look = Request(*pair(look_text, f"{name}.look", ("GET",), found, context.environment))
     waits = data.number("wait", 0, 60, context.wait)
     declared = data.text("declared")
+    makes_nothing = data.flag("makes_nothing")
     data.done()
+    if seed is not None and not pending:
+        saved = {key for key, _ in seed.save}
+        if request.is_write:
+            names_record(request.path, saved, name)
+        if look is not None:
+            names_record(look.path, saved, f"{name}.look")
     if request.is_write and uses is None:
         raise UsageError(f"{name} writes, and has to say which seed it uses")
     if request.is_write and look is None and look_text != DECIDE:
         raise UsageError(f"{name} writes, and has to say how the owner looks at it afterwards")
-    return Op(request, uses, rules, look, waits, line, declared, pending)
+    return Op(request, uses, rules, look, waits, line, declared, pending, makes_nothing)
 
 
 def parse_public(data: Table) -> Public:
@@ -521,6 +567,15 @@ def parse_public(data: Table) -> Public:
     if not reason.strip():
         raise UsageError(f"{data.name} needs a reason")
     return Public(field_text, reason, request)
+
+
+def parse_known(data: Table) -> Known:
+    request = data.need_text("request")
+    reason = data.need_text("reason")
+    data.done()
+    if not reason.strip():
+        raise UsageError(f"{data.name} needs a reason")
+    return Known(request, reason)
 
 
 def parse_accept(data: Table) -> Accept:
@@ -635,6 +690,7 @@ def parse(data: dict[str, object], today: datetime.date, lines: list[int] | None
         raise UsageError("an operation is in the plan twice")
     public = tuple(parse_public(Table(item, "public")) for item in top.items("public"))
     accept = tuple(parse_accept(Table(item, "accept")) for item in top.items("accept"))
+    known = tuple(parse_known(Table(item, "known")) for item in top.items("known"))
     top.done()
     if not ops:
         raise UsageError("the plan has no operations")
@@ -645,6 +701,7 @@ def parse(data: dict[str, object], today: datetime.date, lines: list[int] | None
         tuple(ops),
         public,
         accept,
+        known,
         agreement,
         Limits(rate, timeout, wait),
         contact,

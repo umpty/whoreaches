@@ -8,6 +8,7 @@ import shlex
 import signal
 import sys
 import time
+import tomllib
 from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
@@ -50,7 +51,7 @@ class Parser(argparse.ArgumentParser):
 def say(text: str) -> None:
     if sys.stderr is not None:
         with contextlib.suppress(OSError, ValueError):
-            sys.stderr.write(text)
+            sys.stderr.write(plans.USERINFO.sub(r"\1***@", text))
             sys.stderr.flush()
 
 
@@ -92,7 +93,7 @@ def build() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]
     )
     init.add_argument("openapi", type=Path, help="an OpenAPI file, JSON or YAML")
     init.add_argument("--role", action="append", help="a role of the API, as often as needed")
-    init.add_argument("--target", default="http://127.0.0.1:8000", help="the address to test")
+    init.add_argument("--target", help="the address to test, http://127.0.0.1:8000 by default")
     return parser, {"run": run, "clean": clean_up, "init": init}
 
 
@@ -150,10 +151,23 @@ def open_private(path: Path, *, append: bool) -> int:
         raise UsageError(f"{clean(str(path))} cannot be written: {error.strerror}") from None
 
 
-def write_file(path: Path, text: str, secrets: Secrets) -> None:
+def write_file(path: Path, text: str, secrets: Secrets, *, masked: bool = False) -> None:
     descriptor = open_private(path, append=False)
     with os.fdopen(descriptor, "w") as stream:
-        stream.write(secrets.hide(text))
+        stream.write(text if masked else secrets.hide(text))
+
+
+def mask_tree[T](value: T, secrets: Secrets) -> T:
+    """The same document with every text hidden one by one, so that it stays a document."""
+    if isinstance(value, str):
+        return secrets.hide(value)  # type: ignore[return-value]  # a text stays a text
+    if isinstance(value, list):
+        return [mask_tree(item, secrets) for item in value]  # type: ignore[return-value]
+    if isinstance(value, dict):
+        return {  # type: ignore[return-value]
+            secrets.hide(str(key)): mask_tree(item, secrets) for key, item in value.items()
+        }
+    return value
 
 
 def shown(text: str, secrets: Secrets) -> str:
@@ -193,6 +207,7 @@ def dry_run(plan: plans.Plan, target: plans.Target, *, changes: bool) -> str:
                 count += held * users if op.uses and uses_marker(op) else users * uses_marker(op)
             lines.append(f"{clean(op.text)} as each of {users} users, twice: {count} requests")
             total += count
+    total += len(signed_in) if any(not op.request.is_write for op in plan.ops) else 0
     seconds = total / plan.limits.rate
     lines += ["", f"about {total} requests, so about {seconds:.0f} seconds at the pace"]
     return "\n".join(lines) + "\n"
@@ -229,14 +244,15 @@ def run_command(args: argparse.Namespace) -> int:
             audit.close()
     result = engine.result
     kept, accepted, notes = split_accepted(result.findings, plan.accept, today())
-    missing = (
-        [
+    missing = []
+    if spec:
+        missing = [
             f"{one}: the plan has no rule for it"
             for one in openapi.without_rule(spec, [op.text for op in plan.ops])
         ]
-        if spec
-        else []
-    )
+        missing += [
+            f"{clean(path)}: not read from the description" for path in openapi.unread(spec)
+        ]
     summary = report.Summary(
         plan,
         result,
@@ -293,6 +309,8 @@ def execute(engine: Engine) -> int | None:
             result.unfinished = "a signal ended the run"
         except StopError as error:
             result.unfinished = str(error)
+        except Exception as error:  # noqa: BLE001 - what was made is named whatever went wrong
+            result.unfinished = f"an unexpected error, {type(error).__name__}"
         client.signalled = None
         try:
             engine.clean_up()
@@ -301,6 +319,10 @@ def execute(engine: Engine) -> int | None:
             result.left_behind.append("removing was stopped by a second signal")
         except StopError as error:
             result.left_behind.append(str(error))
+        except Exception as error:  # noqa: BLE001 - the same
+            result.left_behind.append(
+                f"removing failed with an unexpected error, {type(error).__name__}"
+            )
     finally:
         for name, old in previous.items():
             signal.signal(getattr(signal, name), old)
@@ -315,9 +337,10 @@ def execute(engine: Engine) -> int | None:
 
 def emit(summary: report.Summary, args: argparse.Namespace, secrets: Secrets) -> None:
     if args.sarif is not None:
-        write_file(args.sarif, report.dumps(report.sarif(summary, args.plan.as_posix())), secrets)
+        document = mask_tree(report.sarif(summary, args.plan.as_posix()), secrets)
+        write_file(args.sarif, report.dumps(document), secrets, masked=True)
     if args.json:
-        sys.stdout.write(secrets.hide(report.dumps(report.document(summary))))
+        sys.stdout.write(report.dumps(mask_tree(report.document(summary), secrets)))
     elif not args.quiet:
         sys.stdout.write(shown(report.text(summary, verbose=args.verbose), secrets))
     else:
@@ -343,6 +366,7 @@ def clean_command(args: argparse.Namespace) -> int:
         plan, connect(plan, target, addresses), environment, journal, Settings(False, today)
     )
     for record in records:
+        record.gone = True
         journal.open[record.key] = record
     journal.next = max(journal.open) + 1
     known = ({seed.name for seed in plan.seeds}, {user.name for user in plan.users})
@@ -358,6 +382,10 @@ def clean_command(args: argparse.Namespace) -> int:
             engine.drop(record)
             removed += not journal.has(record)
     told += engine.result.left_behind
+    for label in engine.result.already_gone:
+        sys.stdout.write(
+            f"{secrets.show(label)}: it was gone already (404), so it is counted as removed\n"
+        )
     for line in told:
         sys.stdout.write(secrets.show(f"left behind: {line}") + "\n")
     sys.stdout.write(f"{removed} removed, {len(told)} left\n")
@@ -369,9 +397,15 @@ def init_command(args: argparse.Namespace) -> int:
     for role in roles:
         if not plans.NAME.fullmatch(role):
             raise UsageError(f"{clean(role)} is not a role name")
-    plans.parse_target(args.target)
     spec = openapi.load(args.openapi)
-    sys.stdout.write(openapi.write(spec, roles, args.target))
+    target = args.target or "http://127.0.0.1:8000" + openapi.prefix(spec)
+    plans.parse_target(target)
+    text = openapi.write(spec, roles, target)
+    sys.stdout.write(text)
+    for line in openapi.todo(tomllib.loads(text)):
+        say(f"to decide, {line}\n")
+    for path in openapi.unread(spec):
+        say(f"not read: {clean(path)}, which is no path item that can be followed\n")
     return report.CLEAN
 
 

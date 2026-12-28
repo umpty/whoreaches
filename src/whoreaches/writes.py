@@ -1,6 +1,5 @@
 """The operations that write: change a fresh record as every user, and let the owner look."""
 
-import hashlib
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
@@ -109,12 +108,22 @@ class Writes:
         if not answer.is_complete or answer.limited:
             return f"{ask.reader.name}: {answer.fault or 'the server limited the rate'}"
         status = answer.status or 0
+        if succeeded(status) and ask.op.request.method == "POST" and not ask.op.makes_nothing:
+            engine.result.left_behind.append(
+                f"{ask.op.text} as {ask.reader.name}: it answered {status}, so it made something "
+                "that is not removed. Say makes_nothing = true in the operation when it did not"
+            )
         for hit in engine.finder.scan(answer.headers, answer.body):
             holder = engine.plan.user(hit.mark.owner)
-            if hit.mark is not trial.change and not allowed(ask.level, ask.reader, holder):
+            if hit.mark is trial.change or allowed(ask.level, ask.reader, holder):
+                continue
+            if engine.is_public(ask.op, hit):
+                engine.result.public.append((ask.op.text, hit.normal, holder.name))
+            else:
                 engine.found(ask, holder, hit, status, ask.op.request.text)
         after, hits, complete = self.look_at(trial)
         gone = after in GONE
+        trial.record.gone = gone and ask.op.request.method == "DELETE"
         if not complete or not (gone or succeeded(after)):
             return f"{owner.name} could not look afterwards ({after})"
         changed = any(hit.mark is trial.change for hit in hits) or (
@@ -148,7 +157,6 @@ class Writes:
     def changed(self, trial: Trial, status: int) -> None:
         ask, owner = trial.ask, trial.owner
         op, reader = ask.op, ask.reader
-        digest = hashlib.sha256(f"WR2|{op.text}|{reader.name}".encode()).hexdigest()[:12]
         self.engine.record_finding(
             ask,
             Finding(
@@ -165,7 +173,6 @@ class Writes:
                 op.request.text,
                 "",
                 level_of(reader, owner),
-                digest,
             ),
             owner,
             ("record", "the record", "changed"),

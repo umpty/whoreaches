@@ -27,7 +27,7 @@ export ROOT_TOKEN=$(python -c 'import secrets; print(secrets.token_urlsafe(18))'
 export API_TOKEN_ANN=$ANN_TOKEN API_TOKEN_BOB=$BOB_TOKEN API_TOKEN_CLEO=$CLEO_TOKEN
 export API_TOKEN_SAM=$SAM_TOKEN API_TOKEN_ROOT=$ROOT_TOKEN
 for faults in all none; do
-  python /lab/shop.py --faults $faults --port 8000 &
+  python -m tests.shop --faults $faults --port 8000 &
   server=$!
   python -c 'import time; time.sleep(1)'
   whoreaches run --plan /lab/shop.toml --changes --json > /tmp/$faults.json

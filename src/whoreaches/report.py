@@ -111,7 +111,8 @@ def describe(finding: Finding) -> str:
     places = [f"{place} ({finding.kinds[key]})" for key, place in finding.places.items()]
     return (
         f"{clean(finding.request)} as {who}{via} contains the marker of {owners} in "
-        f"{names(places, 2)} (status {finding.status}) [{finding.fingerprint}]"
+        f"{names(places, 2)}{' (more than are named)' if finding.cut else ''} "
+        f"(status {finding.status}) [{finding.fingerprint}]"
     )
 
 
@@ -120,14 +121,23 @@ def reasons(summary: Summary) -> list[str]:
     for number, why in sorted(summary.result.skipped.items()):
         seen[f"{clean(summary.plan.ops[number].text)}: {why}"] = None
     for (number, role), cell in sorted(summary.result.cells.items()):
-        if cell.state == "untested":
-            op = clean(summary.plan.ops[number].text)
-            for why in cell.reasons:
-                if number not in summary.result.skipped:
-                    seen[f"{op} ({clean(role)}): {clean(why)}"] = None
+        op = clean(summary.plan.ops[number].text)
+        for why in cell.reasons:
+            if number not in summary.result.skipped:
+                seen[f"{op} ({clean(role)}): {clean(why)}"] = None
     for item in summary.missing:
         seen[clean(item)] = None
     return list(seen)
+
+
+def lessened(summary: Summary) -> list[str]:
+    """What a role got that is less than the plan allows. A note, and no fault."""
+    found: dict[str, None] = {}
+    for (number, role), cell in sorted(summary.result.cells.items()):
+        op = clean(summary.plan.ops[number].text)
+        for why in cell.less:
+            found[f"{op} ({clean(role)}): {clean(why)}"] = None
+    return list(found)
 
 
 def counts(summary: Summary) -> str:
@@ -165,6 +175,7 @@ def text(summary: Summary, *, verbose: bool = False) -> str:
             f"public: {clean(op)} {clean(where)} of {clean(owner)}"
             for op, where, owner in dict.fromkeys(result.public)
         ]
+    lines += [f"less: {line}" for line in lessened(summary)]
     lines += [f"not tested: {why}" for why in reasons(summary)]
     lines += [f"left behind: {clean(text)}" for text in result.left_behind]
     lines += [f"note: {clean(note)}" for note in summary.notes]
@@ -205,6 +216,7 @@ def document(summary: Summary) -> dict[str, object]:
                 "state": cell.state,
                 "seen": cell.level or None,
                 "reasons": [clean(why) for why in cell.reasons],
+                "less": [clean(why) for why in cell.less],
             }
         operations.append(
             {"request": op.text, "skipped": result.skipped.get(number), "cells": cells}

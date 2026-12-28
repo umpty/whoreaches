@@ -22,6 +22,7 @@ class Record:
     mark: Mark
     key: int = field(default=0)
     pending: bool = False
+    gone: bool = False
 
     def entry(self) -> dict[str, object]:
         return {

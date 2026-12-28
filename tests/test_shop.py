@@ -198,6 +198,7 @@ def test_json_names_every_cell_and_finding() -> None:
         "state": "leak",
         "seen": "all",
         "reasons": [],
+        "less": [],
     }
     assert {f["reader"] for f in document["findings"]} == {"ann", "bob", "cleo"}
 

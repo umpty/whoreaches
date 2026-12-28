@@ -1,8 +1,8 @@
 """Plants the markers, asks as every user, and judges the answers by the data in them."""
 
 import datetime
-import hashlib
 import json
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -11,7 +11,7 @@ from typing import Final
 from whoreaches import marks
 from whoreaches import plan as plans
 from whoreaches.clean import clean
-from whoreaches.errors import StopError
+from whoreaches.errors import Interrupted, StopError
 from whoreaches.marks import Finder, Hit
 from whoreaches.plan import PATH, Op, Plan, Request, Seed, User, fill, walk_strings
 from whoreaches.records import Journal, Record
@@ -25,6 +25,7 @@ from whoreaches.results import (
     Result,
     allowed,
     extract,
+    has_content,
     level_of,
     succeeded,
 )
@@ -36,6 +37,7 @@ POLL: Final = 0.5
 JSON_TYPE: Final = ("content-type", "application/json")
 FORM_TYPE: Final = ("content-type", "application/x-www-form-urlencoded")
 ALREADY_GONE: Final = 404
+STRANGER: Final = User("nobody", "nobody", None, None, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,9 +66,12 @@ class Engine:
         self.result = Result()
         self.records: dict[tuple[str, str], Record] = {}
         self.proved: set[str] = set()
+        self.tried: set[tuple[str, str]] = set()
+        self.saw: set[tuple[int, str]] = set()
         self.reasons: dict[tuple[str, str], str] = {}
         self.fresh: list[Record] = []
         self.echoed: dict[tuple[str, str, str], set[str]] = {}
+        self.echo_text: dict[tuple[str, str, str], int] = {}
 
     def run(self) -> Result:
         writes = Writes(self)
@@ -74,18 +79,25 @@ class Engine:
         if self.plan.seeds and self.client.count and not self.client.answered:
             raise StopError(f"{self.client.target.text} did not answer")
         for number, op in enumerate(self.plan.ops):
-            if not op.is_decided:
-                self.skip(number, "the plan still has to decide")
-            elif op.request.is_write and not self.settings.changes:
-                self.skip(number, "it changes data, and --changes was not given")
-            elif op.request.is_write:
-                writes.run(number, op)
-            else:
-                self.read(number, op)
+            try:
+                self.one(writes, number, op)
+            except Interrupted, StopError:
+                self.every_role(number, "the run was stopped here")
+                raise
         self.judge_credentials()
         self.judge_vacuous()
         self.result.requests = self.client.count
         return self.result
+
+    def one(self, writes: Writes, number: int, op: Op) -> None:
+        if not op.is_decided:
+            self.skip(number, "the plan still has to decide")
+        elif op.request.is_write and not self.settings.changes:
+            self.skip(number, "it changes data, and --changes was not given")
+        elif op.request.is_write:
+            writes.run(number, op)
+        else:
+            self.read(number, op)
 
     def skip(self, number: int, reason: str) -> None:
         self.result.skipped[number] = reason
@@ -184,17 +196,28 @@ class Engine:
         if not succeeded(answer.status):
             self.journal.forget(record)
             return f"{owner.name} could not make a {seed.name}: {answer.status}"
+        if answer.status not in seed.status:
+            return self.unexpected(seed, owner, record, answer.status or 0)
         try:
             document: object = json.loads(answer.body)
         except ValueError, RecursionError:
             document = None
-        self.proved.add(owner.name)
         missing = [name for name, place in seed.save if self.keep(record, name, place, document)]
         record.pending = False
         self.journal.write()
         if missing:
             return self.unusable(seed, owner, record, missing)
         return record
+
+    def unexpected(self, seed: Seed, owner: User, record: Record, status: int) -> str:
+        """An answer that is not the one of a new record. It may be a record that was there."""
+        wanted = " or ".join(str(one) for one in seed.status)
+        self.result.left_behind.append(
+            f"{seed.name} of {owner.name}: the answer was {status} and not {wanted}, so it may "
+            f"be a record that was there already, and it is not removed. Say status = {status} "
+            f"in the seed when that is right. Its marker is {record.mark.token}"
+        )
+        return f"{owner.name}: the answer to making a {seed.name} was {status}, not {wanted}"
 
     @staticmethod
     def keep(record: Record, name: str, place: str, document: object) -> bool:
@@ -242,7 +265,10 @@ class Engine:
         except StopError as error:
             self.result.left_behind.append(f"{label}: {error}")
             return
-        if succeeded(answer.status) or answer.status == ALREADY_GONE:
+        gone = answer.status == ALREADY_GONE and record.gone
+        if gone:
+            self.result.already_gone.append(label)
+        if succeeded(answer.status) or gone:
             self.journal.forget(record)
         else:
             self.result.left_behind.append(
@@ -267,19 +293,43 @@ class Engine:
             if uses is None or seed == uses:
                 self.every_role(number, reason)
 
+    def prove(self, ask: Ask) -> None:
+        """A user is proved by data that a request without credentials does not get."""
+        user = ask.reader
+        key = (user.name, ask.op.text)
+        if user.is_anonymous or user.name in self.proved or key in self.tried:
+            return
+        self.tried.add(key)
+        answer = self.send(STRANGER, ask.op.request, self.values(ask.owner, ask.record), "prove")
+        nothing = not self.finder.scan(answer.headers, answer.body)
+        if answer.is_complete and not answer.limited and nothing:
+            self.proved.add(user.name)
+
     def echoes(self, ask: Ask) -> set[str]:
         """Where an answer repeats what was asked, found with a marker that nobody owns."""
         request = ask.op.request
         texts = [request.path, *walk_strings(request.json), request.body or ""]
-        if not any(f"{{{name}}}" in text for text in texts for name in marks.NAMES):
+        record = ask.record
+        saved_marker = record is not None and any(
+            record.mark.token in value.casefold() for value in record.saved.values()
+        )
+        if not saved_marker and not any(
+            f"{{{name}}}" in text for text in texts for name in marks.NAMES
+        ):
             return set()
         key = (ask.op.text, ask.reader.name, ask.owner.name if ask.owner else "")
         if key not in self.echoed:
             fake = marks.make("nobody", "echo")
-            values = self.values(ask.owner, ask.record) | fake.values()
-            answer = self.send(ask.reader, request, values, "echo")
+            values = self.values(ask.owner, record)
+            if record is not None:
+                swap = re.compile(re.escape(record.mark.token), re.IGNORECASE)
+                values = {name: swap.sub(fake.token, value) for name, value in values.items()}
+            answer = self.send(ask.reader, request, values | fake.values(), "echo")
             found = Finder([fake]).scan(answer.headers, answer.body) if answer.is_complete else []
             self.echoed[key] = {hit.normal for hit in found}
+            self.echo_text[key] = (
+                answer.body.decode("utf-8", "replace").casefold().count(fake.token)
+            )
         return self.echoed[key]
 
     def see(self, ask: Ask) -> tuple[Answer, list[Hit]]:
@@ -301,8 +351,16 @@ class Engine:
         last = "no answer"
         while True:
             for reader in readers:
-                answer, hits = self.see(Ask(number, op, reader, owner, record))
-                if succeeded(answer.status) and any(self.is_of(h, owner, record) for h in hits):
+                ask = Ask(number, op, reader, owner, record)
+                echo = self.echoes(ask)
+                answer, hits = self.see(ask)
+                seen = [
+                    h
+                    for h in hits
+                    if self.is_of(h, owner, record) and not self.is_echo(ask, h, echo, answer)
+                ]
+                if succeeded(answer.status) and seen:
+                    self.prove(ask)
                     return None
                 last = str(answer.fault or answer.status)
             if time.monotonic() - started >= op.wait:
@@ -344,6 +402,22 @@ class Engine:
                 self.judge(Ask(number, op, reader))
         for text in failed:
             self.every_role(number, text)
+        self.nobody_saw(number, op)
+
+    def nobody_saw(self, number: int, op: Op) -> None:
+        """A role whose users made data and none of them saw any of it has not been tested."""
+        for role in self.plan.roles:
+            members = [user for user in self.plan.users if user.role == role]
+            owned = {user.name for user in self.owners_for(op.uses)}
+            could = [
+                user
+                for user in members
+                if user.name in owned and allowed(op.level(role), user, user)
+            ]
+            if could and (number, role) not in self.saw:
+                self.result.cell(number, role).note(
+                    "untested", f"{role}: no user of this role saw anything it may see here"
+                )
 
     def judge(self, ask: Ask) -> None:
         echo = self.echoes(ask)
@@ -363,29 +437,60 @@ class Engine:
         seen: set[str] = set()
         leaked = False
         for hit in hits:
-            if hit.normal in echo:
-                continue
             holder = self.plan.user(hit.mark.owner)
+            if self.is_echo(ask, hit, echo, answer):
+                continue
             seen.add(holder.name)
             if allowed(ask.level, ask.reader, holder):
                 if succeeded(status) and not self.is_public(ask.op, hit):
-                    self.proved.add(ask.reader.name)
+                    self.prove(ask)
                 continue
             if self.is_public(ask.op, hit):
                 self.result.public.append((ask.op.text, hit.normal, holder.name))
                 continue
             self.found(ask, holder, hit, status)
             leaked = True
+        if ask.reader.name in seen:
+            self.saw.add((ask.number, ask.reader.role))
         if not leaked:
             self.refusal(ask, status, seen, cell)
+            self.silent(ask, answer, seen, echo, cell)
 
-    @staticmethod
-    def refusal(ask: Ask, status: int, seen: set[str], cell: Cell) -> None:
+    def is_echo(self, ask: Ask, hit: Hit, echo: set[str], answer: Answer) -> bool:
+        """Only the marker that is in the question can be the question coming back.
+
+        In plain text it is the question only as often as it comes back in the control answer.
+        """
+        if hit.normal not in echo or ask.record is None or hit.mark is not ask.record.mark:
+            return False
+        if hit.normal != "body":
+            return True
+        key = (ask.op.text, ask.reader.name, ask.owner.name if ask.owner else "")
+        text = answer.body.decode("utf-8", "replace").casefold()
+        return text.count(hit.mark.token) <= self.echo_text.get(key, 0)
+
+    def silent(self, ask: Ask, answer: Answer, seen: set[str], echo: set[str], cell: Cell) -> None:
+        """Content that nobody may get, and no marker in it, decides nothing by itself."""
+        nothing = (not ask.should if ask.owner is not None else ask.level == "none") and succeeded(
+            answer.status
+        )
+        if seen or not nothing or self.is_known(ask.op) or not has_content(answer, echo):
+            return
+        cell.note(
+            "untested",
+            f"{ask.reader.name}: answered {answer.status} with content and without a marker, "
+            "so it is not known what it holds",
+        )
+
+    def refusal(self, ask: Ask, status: int, seen: set[str], cell: Cell) -> None:
         name = ask.reader.name
+        own = ask.owner is None and self.expects_own(ask)
         if status == UNAUTHORIZED and not ask.reader.is_anonymous:
             cell.note("untested", f"{name}: the credentials were refused (401)")
-        elif status in REFUSED and ask.should:
+        elif status in REFUSED and (ask.should or own):
             cell.note("less", f"{name} is refused where the plan allows it")
+        elif succeeded(status) and own and name not in seen:
+            cell.note("less", f"{name} did not get its own data from the list")
         elif (
             succeeded(status)
             and ask.owner is not None
@@ -396,6 +501,14 @@ class Engine:
         elif not (succeeded(status) or status in REFUSED):
             cell.note("untested", f"{name}: the answer was {status}, which decides nothing")
 
+    def expects_own(self, ask: Ask) -> bool:
+        """A list that the plan lets a user read has the data that the user made in it."""
+        owned = {user.name for user in self.owners_for(ask.op.uses)}
+        return ask.reader.name in owned and allowed(ask.level, ask.reader, ask.reader)
+
+    def is_known(self, op: Op) -> bool:
+        return any(item.request == op.text for item in self.plan.known)
+
     def is_public(self, op: Op, hit: Hit) -> bool:
         return any(
             marks.normal_path(item.field) == hit.normal and item.request in {None, op.text}
@@ -405,7 +518,6 @@ class Engine:
     def found(self, ask: Ask, holder: User, hit: Hit, status: int, request: str = "") -> None:
         reader = ask.reader
         shown = request or f"{ask.op.request.method} {self.shown_path(ask)}"
-        digest = hashlib.sha256(f"WR1|{ask.op.text}|{reader.name}".encode()).hexdigest()[:12]
         self.record_finding(
             ask,
             Finding(
@@ -422,7 +534,6 @@ class Engine:
                 shown,
                 hit.mark.token,
                 level_of(reader, holder),
-                digest,
             ),
             holder,
             (hit.normal, hit.where, hit.kind),
@@ -443,7 +554,12 @@ class Engine:
         self, ask: Ask, finding: Finding, holder: User, where: tuple[str, str, str]
     ) -> None:
         known = next(
-            (f for f in self.result.findings if f.fingerprint == finding.fingerprint), None
+            (
+                f
+                for f in self.result.findings
+                if (f.check, f.op, f.reader) == (finding.check, finding.op, finding.reader)
+            ),
+            None,
         )
         if known is None:
             self.result.findings.append(finding)
