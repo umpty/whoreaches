@@ -1,0 +1,421 @@
+"""Plants the markers, asks as every user, and judges the answers by the data in them."""
+
+import datetime
+import hashlib
+import json
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Final
+
+from whoreaches import marks
+from whoreaches.clean import clean
+from whoreaches.errors import StopError
+from whoreaches.marks import Finder, Hit
+from whoreaches.plan import PATH, Op, Plan, Request, Seed, User, fill, walk_strings
+from whoreaches.records import Journal, Record
+from whoreaches.results import (
+    LEVEL_ORDER,
+    REFUSED,
+    UNAUTHORIZED,
+    Ask,
+    Cell,
+    Finding,
+    Result,
+    allowed,
+    extract,
+    level_of,
+    succeeded,
+)
+from whoreaches.wire import Answer, Client, Sent
+from whoreaches.writes import Writes
+
+LONGEST_PATH: Final = 2000
+POLL: Final = 0.5
+JSON_TYPE: Final = ("content-type", "application/json")
+FORM_TYPE: Final = ("content-type", "application/x-www-form-urlencoded")
+ALREADY_GONE: Final = 404
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    changes: bool
+    today: Callable[[], datetime.date]
+    sleep: Callable[[float], None] = time.sleep
+    audit: Callable[[str], None] | None = None
+
+
+class Engine:
+    def __init__(
+        self,
+        plan: Plan,
+        client: Client,
+        environment: Mapping[str, str],
+        journal: Journal,
+        settings: Settings,
+    ) -> None:
+        self.plan = plan
+        self.client = client
+        self.environment = environment
+        self.journal = journal
+        self.settings = settings
+        self.finder = Finder()
+        self.result = Result()
+        self.records: dict[tuple[str, str], Record] = {}
+        self.refusals: dict[str, int] = {}
+        self.answers: dict[str, int] = {}
+        self.reasons: dict[tuple[str, str], str] = {}
+        self.fresh: list[Record] = []
+        self.echoed: dict[tuple[str, str], set[str]] = {}
+
+    def run(self) -> Result:
+        writes = Writes(self)
+        self.plant()
+        for number, op in enumerate(self.plan.ops):
+            if not op.is_decided:
+                self.skip(number, "the plan still has to decide")
+            elif op.request.is_write and not self.settings.changes:
+                self.skip(number, "it changes data, and --changes was not given")
+            elif op.request.is_write:
+                writes.run(number, op)
+            else:
+                self.read(number, op)
+        self.judge_credentials()
+        self.result.requests = self.client.count
+        return self.result
+
+    def skip(self, number: int, reason: str) -> None:
+        self.result.skipped[number] = reason
+        self.every_role(number, reason)
+
+    def every_role(self, number: int, reason: str) -> None:
+        for role in self.plan.roles:
+            self.result.cell(number, role).note("untested", reason)
+
+    def users(self) -> list[User]:
+        return list(self.plan.users)
+
+    def signed_in(self) -> list[User]:
+        return [user for user in self.plan.users if not user.is_anonymous]
+
+    def values(self, owner: User | None, record: Record | None) -> dict[str, str]:
+        found = dict(record.saved) if record else {}
+        if record is not None:
+            found |= record.mark.values()
+        if owner is not None:
+            found["user"] = owner.name
+        return found
+
+    def build(self, request: Request, user: User, values: Mapping[str, str]) -> Sent:
+        path = self.client.target.prefix + fill(request.path, values, self.environment, escape=True)
+        if len(path) > LONGEST_PATH or not PATH.fullmatch(path) or path.startswith("//"):
+            raise StopError(f"a request path is not usable: {clean(path[:80])}")
+        headers = [
+            (name, fill(value, values, self.environment, escape=False))
+            for name, value in request.headers
+        ]
+        if user.header and user.value:
+            headers.append((user.header, fill(user.value, {}, self.environment, escape=False)))
+        body: bytes | None = None
+        if request.has_json:
+            body = json.dumps(self.fill_json(request.json, values)).encode()
+            headers.append(JSON_TYPE)
+        elif request.body is not None:
+            body = fill(request.body, values, self.environment, escape=True).encode()
+            headers.append(FORM_TYPE)
+        return Sent(request.method, path, tuple(headers), body)
+
+    def fill_json(self, value: object, values: Mapping[str, str]) -> object:
+        if isinstance(value, str):
+            return fill(value, values, self.environment, escape=False)
+        if isinstance(value, list):
+            return [self.fill_json(item, values) for item in value]
+        if isinstance(value, dict):
+            return {key: self.fill_json(item, values) for key, item in value.items()}
+        return value
+
+    def send(self, user: User, request: Request, values: Mapping[str, str], check: str) -> Answer:
+        sent = self.build(request, user, values)
+        answer = self.client.send(sent)
+        if answer.status == UNAUTHORIZED:
+            self.refusals[user.name] = self.refusals.get(user.name, 0) + 1
+        elif answer.status is not None:
+            self.answers[user.name] = self.answers.get(user.name, 0) + 1
+        shown = answer.status if answer.status is not None else (answer.fault or "no answer")
+        if self.settings.audit is not None:
+            self.settings.audit(f"{check} {user.name} {sent.method} {sent.path} {shown}")
+        return answer
+
+    def plant(self) -> None:
+        for seed in self.plan.seeds:
+            owners = (
+                [self.plan.user(name) for name in seed.owners] if seed.owners else self.signed_in()
+            )
+            for owner in owners:
+                record = self.make(seed, owner)
+                if isinstance(record, Record):
+                    self.records[(seed.name, owner.name)] = record
+                else:
+                    self.reasons[(seed.name, owner.name)] = record
+
+    def make(self, seed: Seed, owner: User) -> Record | str:
+        """A record of the owner with new markers, or the reason why there is none."""
+        mark = marks.make(owner.name, seed.name)
+        placeholder = Record(seed.name, owner.name, {}, mark)
+        answer = self.send(owner, seed.make, self.values(owner, placeholder), f"make {seed.name}")
+        if not succeeded(answer.status):
+            return f"{owner.name} could not make a {seed.name}: {answer.fault or answer.status}"
+        self.finder.add(mark)
+        try:
+            document: object = json.loads(answer.body)
+        except ValueError, RecursionError:
+            document = None
+        saved: dict[str, str] = {}
+        for name, place in seed.save:
+            value = extract(document, place)
+            if value is None:
+                self.result.left_behind.append(
+                    f"{seed.name} of {owner.name}: the answer has no usable {name}, so it "
+                    "cannot be removed"
+                )
+                return f"{owner.name} made a {seed.name}, and the answer has no usable {name}"
+            saved[name] = value
+        record = Record(seed.name, owner.name, saved, mark)
+        self.journal.add(record)
+        return record
+
+    def drop(self, record: Record) -> None:
+        """Removes a record that was made, and tells what could not be removed."""
+        seed = self.plan.seed(record.seed)
+        label = f"{record.seed} of {record.owner}"
+        if seed.remove is None:
+            self.result.left_behind.append(f"{label}: the plan has no remove")
+            return
+        user = self.plan.user(seed.remove_as or record.owner)
+        try:
+            answer = self.send(
+                user,
+                seed.remove,
+                self.values(self.plan.user(record.owner), record),
+                f"remove {record.seed}",
+            )
+        except StopError as error:
+            self.result.left_behind.append(f"{label}: {error}")
+            return
+        if succeeded(answer.status) or answer.status == ALREADY_GONE:
+            self.journal.forget(record)
+        else:
+            self.result.left_behind.append(
+                f"{label}: removing it was answered with {answer.fault or answer.status}"
+            )
+
+    def clean_up(self) -> None:
+        for record in [*self.fresh, *self.records.values()]:
+            if self.journal.has(record):
+                self.drop(record)
+        self.fresh.clear()
+
+    def owners_for(self, uses: str | None) -> list[User]:
+        if uses is None:
+            owned = {owner for (_, owner) in self.records}
+            return [user for user in self.plan.users if user.name in owned]
+        return [user for user in self.plan.users if (uses, user.name) in self.records]
+
+    def gaps(self, number: int, uses: str | None) -> None:
+        """A record that could not be made means that its owner was not tested."""
+        for (seed, _), reason in self.reasons.items():
+            if uses is None or seed == uses:
+                self.every_role(number, reason)
+
+    def echoes(self, ask: Ask) -> set[str]:
+        """Where an answer repeats what was asked, found with a marker that nobody owns."""
+        request = ask.op.request
+        texts = [request.path, *walk_strings(request.json), request.body or ""]
+        if not any(f"{{{name}}}" in text for text in texts for name in marks.NAMES):
+            return set()
+        key = (ask.op.text, ask.reader.name)
+        if key not in self.echoed:
+            fake = marks.make("nobody", "echo")
+            values = self.values(ask.owner, ask.record) | fake.values()
+            answer = self.send(ask.reader, request, values, "echo")
+            found = Finder([fake]).scan(answer.headers, answer.body) if answer.is_complete else []
+            self.echoed[key] = {hit.normal for hit in found}
+        return self.echoed[key]
+
+    def see(self, ask: Ask) -> tuple[Answer, list[Hit]]:
+        values = self.values(ask.owner, ask.record)
+        answer = self.send(ask.reader, ask.op.request, values, f"read {ask.op.text}")
+        hits = self.finder.scan(answer.headers, answer.body) if answer.is_complete else []
+        return answer, hits
+
+    def baseline(self, number: int, op: Op, owner: User, record: Record | None) -> str | None:
+        """Waits until somebody who may see the marker sees it. None when it was seen."""
+        readers = [user for user in self.plan.users if allowed(op.level(user.role), user, owner)]
+        readers.sort(key=lambda user: user.name != owner.name)
+        if not readers:
+            return (
+                f"no role may see the data of {owner.name} here, so nothing shows that "
+                "its marker would be seen"
+            )
+        ask = Ask(number, op, readers[0], owner, record)
+        started = time.monotonic()
+        while True:
+            answer, hits = self.see(ask)
+            if succeeded(answer.status) and any(self.is_of(hit, owner, record) for hit in hits):
+                return None
+            if time.monotonic() - started >= op.wait:
+                return (
+                    f"{ask.reader.name} did not see the marker of {owner.name} "
+                    f"({answer.fault or answer.status}), so a leak could not be seen"
+                )
+            self.settings.sleep(POLL)
+
+    @staticmethod
+    def is_of(hit: Hit, owner: User, record: Record | None) -> bool:
+        if record is not None:
+            return hit.mark is record.mark
+        return hit.mark.owner == owner.name
+
+    def read(self, number: int, op: Op) -> None:
+        owners = self.owners_for(op.uses)
+        if not owners:
+            self.skip(number, "no record was made that this operation can show")
+            return
+        self.gaps(number, op.uses)
+        if op.uses is None:
+            self.read_all(number, op, owners)
+            return
+        for owner in owners:
+            record = self.records[(op.uses, owner.name)]
+            proof = self.baseline(number, op, owner, record)
+            if proof is not None:
+                self.every_role(number, proof)
+                continue
+            for readers in (self.users(), self.users()[::-1]):
+                for reader in readers:
+                    self.judge(Ask(number, op, reader, owner, record))
+
+    def read_all(self, number: int, op: Op, owners: list[User]) -> None:
+        failed = [text for owner in owners if (text := self.baseline(number, op, owner, None))]
+        for readers in (self.users(), self.users()[::-1]):
+            for reader in readers:
+                self.judge(Ask(number, op, reader))
+        for text in failed:
+            self.every_role(number, text)
+
+    def judge(self, ask: Ask) -> None:
+        echo = self.echoes(ask)
+        answer, hits = self.see(ask)
+        cell = self.result.cell(ask.number, ask.reader.role)
+        name = ask.reader.name
+        if not answer.is_complete:
+            cell.note("untested", f"{name}: {answer.fault}")
+        elif answer.limited:
+            cell.note("untested", f"{name}: the server limited the rate")
+        else:
+            self.judge_answer(ask, answer, hits, echo)
+
+    def judge_answer(self, ask: Ask, answer: Answer, hits: list[Hit], echo: set[str]) -> None:
+        cell = self.result.cell(ask.number, ask.reader.role)
+        status = answer.status or 0
+        seen: set[str] = set()
+        leaked = False
+        for hit in hits:
+            if hit.normal in echo:
+                continue
+            holder = self.plan.user(hit.mark.owner)
+            seen.add(holder.name)
+            if allowed(ask.level, ask.reader, holder):
+                continue
+            if self.is_public(ask.op, hit):
+                self.result.public.append((ask.op.text, hit.normal, holder.name))
+                continue
+            self.found(ask, holder, hit, status)
+            leaked = True
+        if not leaked:
+            self.refusal(ask, status, seen, cell)
+
+    @staticmethod
+    def refusal(ask: Ask, status: int, seen: set[str], cell: Cell) -> None:
+        name = ask.reader.name
+        if status == UNAUTHORIZED and not ask.reader.is_anonymous:
+            cell.note("untested", f"{name}: the credentials were refused (401)")
+        elif status in REFUSED and ask.should:
+            cell.note("less", f"{name} is refused where the plan allows it")
+        elif (
+            succeeded(status)
+            and ask.owner is not None
+            and ask.should
+            and ask.owner.name not in seen
+        ):
+            cell.note("less", f"{name} gets an answer without the data of {ask.owner.name}")
+        elif not (succeeded(status) or status in REFUSED):
+            cell.note("untested", f"{name}: the answer was {status}, which decides nothing")
+
+    def is_public(self, op: Op, hit: Hit) -> bool:
+        return any(
+            marks.normal_path(item.field) == hit.normal and item.request in {None, op.text}
+            for item in self.plan.public
+        )
+
+    def found(self, ask: Ask, holder: User, hit: Hit, status: int, request: str = "") -> None:
+        reader = ask.reader
+        shown = request or f"{ask.op.request.method} {self.shown_path(ask)}"
+        digest = hashlib.sha256(f"WR1|{ask.op.text}|{reader.name}".encode()).hexdigest()[:12]
+        self.record_finding(
+            ask,
+            Finding(
+                "WR1",
+                ask.op.text,
+                ask.op.line,
+                reader.name,
+                reader.role,
+                [],
+                [],
+                {},
+                hit.kind,
+                status,
+                shown,
+                hit.mark.token,
+                level_of(reader, holder),
+                digest,
+            ),
+            holder,
+            (hit.normal, hit.where),
+        )
+
+    def shown_path(self, ask: Ask) -> str:
+        try:
+            return fill(
+                ask.op.request.path,
+                self.values(ask.owner, ask.record),
+                self.environment,
+                escape=True,
+            )
+        except KeyError:
+            return ask.op.request.path
+
+    def record_finding(
+        self, ask: Ask, finding: Finding, holder: User, where: tuple[str, str]
+    ) -> None:
+        known = next(
+            (f for f in self.result.findings if f.fingerprint == finding.fingerprint), None
+        )
+        if known is None:
+            self.result.findings.append(finding)
+            known = finding
+        known.add(holder.name, ask.owner.name if ask.owner else None, finding.level, where)
+        cell = self.result.cell(ask.number, ask.reader.role)
+        cell.note("leak")
+        if LEVEL_ORDER.index(finding.level) > LEVEL_ORDER.index(cell.level or "none"):
+            cell.level = finding.level
+
+    def judge_credentials(self) -> None:
+        for user in self.signed_in():
+            if self.refusals.get(user.name) and not self.answers.get(user.name):
+                for number in range(len(self.plan.ops)):
+                    cell = self.result.cell(number, user.role)
+                    if cell.state != "leak":
+                        cell.note(
+                            "untested", f"{user.name}: the credentials were refused every time"
+                        )
