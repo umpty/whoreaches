@@ -1,16 +1,18 @@
 import json
 import os
 import signal
+import ssl
 import stat
 import subprocess
 from importlib.metadata import version
 from pathlib import Path
 
 import pytest
+import trustme
 from tests import harness, shop
 from tests.harness import WATCHWORD, serving
 from tests.program import SCRIPT, Program, kill, wait_for
-from tests.servers import free_port
+from tests.servers import free_port, raw, reply
 
 from whoreaches.clean import Secrets
 from whoreaches.cli import Audit, shown, write_file
@@ -212,7 +214,8 @@ def test_a_dry_run_sends_nothing_and_names_what_would_be_written(program: Progra
     assert done.returncode == 0
     assert "nothing was sent" in done.stdout
     assert "2 x POST /orders, and DELETE /orders/{id} for each" in done.stdout
-    assert "GET /orders/{id} as each of 3 users, twice" in done.stdout
+    assert "GET /orders/{id} as each of 3 users, twice: 14 requests" in done.stdout
+    assert "about 18 requests, so about 4 seconds at the pace" in done.stdout
 
 
 def test_a_target_that_is_not_this_machine_is_refused_before_any_request(program: Program) -> None:
@@ -427,3 +430,132 @@ def test_the_output_is_masked_where_a_secret_got_into_a_name(tmp_path: Path) -> 
     log("read ann GET /o/abcdefghij123456 200")
     log.close()
     assert "abcdefghij123456" not in audit.read_text()
+
+
+def test_the_dry_run_counts_what_a_run_sends(program: Program) -> None:
+    done = program.run("run", "--plan", harness.EXAMPLE, "--dry-run", "--changes")
+    counted = int(done.stdout.split("about ")[1].split(" requests")[0])
+    with serving(set()) as served:
+        summary, _ = harness.run(harness.EXAMPLE, served.port)
+    assert abs(summary.result.requests - counted) <= counted * 0.05
+
+
+@pytest.fixture
+def authority(tmp_path: Path) -> tuple[ssl.SSLContext, Path]:
+    made = trustme.CA()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    made.issue_cert("127.0.0.1", "localhost").configure_cert(context)
+    path = tmp_path / "ca.pem"
+    made.cert_pem.write_to_path(path)
+    return context, path
+
+
+def test_a_server_with_a_certificate_of_its_own_authority_is_tested(
+    program: Program, authority: tuple[ssl.SSLContext, Path]
+) -> None:
+    context, ca = authority
+    program.plan.write_text(f'ca = "{ca}"\n{program.plan.read_text()}')
+    with serving({"order-by-id"}, context=context) as served:
+        done = program.run(
+            "run", "--plan", program.plan, "--target", f"https://localhost:{served.port}"
+        )
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "contains the marker of bob" in done.stdout
+
+
+def test_a_certificate_that_nobody_trusts_is_never_accepted(
+    program: Program, authority: tuple[ssl.SSLContext, Path]
+) -> None:
+    context, _ = authority
+    with serving({"order-by-id"}, context=context) as served:
+        done = program.run(
+            "run", "--plan", program.plan, "--target", f"https://localhost:{served.port}"
+        )
+    assert done.returncode == 3
+    assert "did not answer" in done.stdout
+
+
+def test_a_server_that_redirects_everything_elsewhere_is_never_followed(program: Program) -> None:
+    with raw(lambda _: reply(200, b"[]")) as elsewhere:
+        location = f"Location: {elsewhere.target}/x"
+        with raw(lambda _: reply(302, b"", location)) as served:
+            done = program.run("run", "--plan", program.plan, "--target", served.target)
+    assert done.returncode == 4
+    assert elsewhere.heads == []
+    assert "no record was made" in done.stdout or "decides nothing" in done.stdout
+
+
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [(404, ()), (429, ("Retry-After: 0",)), (503, ("Retry-After: 0",)), (500, ())],
+)
+def test_a_server_that_says_no_to_everything_is_never_fine(
+    program: Program, status: int, headers: tuple[str, ...]
+) -> None:
+    with raw(lambda _: reply(status, b"{}", *headers)) as served:
+        done = program.run("run", "--plan", program.plan, "--target", served.target)
+    assert done.returncode == 4, done.stdout
+    assert "0 leaks, 1 operation not tested" in done.stdout
+
+
+def test_a_page_that_is_no_answer_leaves_a_record_that_is_named(program: Program) -> None:
+    with raw(lambda _: reply(200, b"<html>sign in</html>")) as served:
+        done = program.run("run", "--plan", program.plan, "--target", served.target)
+    assert done.returncode == 3
+    assert "left behind: order of ann: the answer has no usable id" in done.stdout
+    assert "Its marker is" in done.stdout
+
+
+def test_an_answer_in_chunks_and_one_without_a_length_are_read(program: Program) -> None:
+    body = json.dumps({"orders": [{"id": 1, "note": "x"}]}).encode()
+    chunked = (
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        + f"{len(body):x}\r\n".encode()
+        + body
+        + b"\r\n0\r\n\r\n"
+    )
+    with raw(lambda _: chunked) as served:
+        done = program.run("run", "--plan", program.plan, "--target", served.target)
+    assert done.returncode in {3, 4}
+    assert "Traceback" not in done.stderr
+
+
+def test_quiet_says_only_what_matters_and_on_standard_error(program: Program) -> None:
+    with serving({"order-by-id"}) as served:
+        target = f"http://127.0.0.1:{served.port}"
+        loud = program.run("run", "--plan", program.plan, "--target", target, "--quiet")
+        fine = program.run("run", "--plan", program.plan, "--quiet", "--target", target)
+    assert loud.returncode == 1
+    assert loud.stdout == ""
+    assert loud.stderr.startswith("LEAK GET /orders/")
+    assert "2 leaks" not in loud.stderr
+    assert fine.returncode == 1
+
+
+def test_verbose_names_what_is_public_by_plan(program: Program) -> None:
+    program.plan.write_text(
+        program.plan.read_text()
+        + """
+[[seed]]
+name = "review"
+request = "POST /reviews"
+json = { display = "{marker}", text = "{marker}" }
+save = { id = "id" }
+remove = "DELETE /reviews/{id}"
+
+[[op]]
+request = "GET /reviews"
+rules = { guest = "none", customer = "own" }
+
+[[public]]
+field = "[].display"
+reason = "the name of the reviewer is shown under every review"
+"""
+    )
+    with serving(set()) as served:
+        target = f"http://127.0.0.1:{served.port}"
+        quiet = program.run("run", "--plan", program.plan, "--target", target)
+        loud = program.run("run", "--plan", program.plan, "--target", target, "--verbose")
+    assert quiet.returncode == 0, quiet.stdout
+    assert "public:" not in quiet.stdout
+    assert "public: GET /reviews [].display of bob" in loud.stdout

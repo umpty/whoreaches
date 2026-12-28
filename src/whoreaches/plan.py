@@ -40,6 +40,7 @@ MARKS: Final = ("marker", "phone", "email")
 MOST_USERS: Final = 40
 MOST_OPS: Final = 300
 MOST_SHOWN: Final = 6
+MOST_DEPTH: Final = 32
 SHORTEST_TOKEN: Final = 8
 
 
@@ -259,6 +260,20 @@ def names_in(text: str) -> list[str]:
     return PLACEHOLDER.findall(text)
 
 
+def depth(value: object) -> int:
+    """How deep tables and lists are nested. No recursion, so that nothing can run out of it."""
+    deepest = 0
+    stack = [(value, 1)]
+    while stack:
+        item, level = stack.pop()
+        if isinstance(item, dict | list):
+            deepest = max(deepest, level)
+            stack.extend(
+                (inner, level + 1) for inner in (item.values() if isinstance(item, dict) else item)
+            )
+    return deepest
+
+
 def walk_strings(value: object) -> list[str]:
     found: list[str] = []
     stack = [value]
@@ -274,16 +289,17 @@ def walk_strings(value: object) -> list[str]:
 
 
 def find_decide(value: object, name: str) -> list[str]:
-    """Every place in the plan where somebody still has to decide."""
-    if value == DECIDE:
-        return [name]
+    """Every place in the plan where somebody still has to decide. No recursion."""
     found: list[str] = []
-    if isinstance(value, dict):
-        for key, item in value.items():
-            found += find_decide(item, f"{name}.{key}")
-    elif isinstance(value, list):
-        for number, item in enumerate(value):
-            found += find_decide(item, f"{name}[{number}]")
+    stack = [(value, name)]
+    while stack:
+        item, place = stack.pop()
+        if item == DECIDE:
+            found.append(place)
+        elif isinstance(item, dict):
+            stack.extend((inner, f"{place}.{key}") for key, inner in reversed(list(item.items())))
+        elif isinstance(item, list):
+            stack.extend((inner, f"{place}[{n}]") for n, inner in reversed(list(enumerate(item))))
     return found
 
 
@@ -329,6 +345,8 @@ def parse_request(
     headers = parse_headers(data.table("headers"), name, known, environment)
     has_json = "json" in data.data
     payload = data.raw("json")
+    if depth(payload) > MOST_DEPTH:
+        raise UsageError(f"{name} has json that is nested more than {MOST_DEPTH} levels")
     body = data.text("body")
     if has_json and body is not None:
         raise UsageError(f"{name} has both json and body")
@@ -467,16 +485,24 @@ def parse_op(data: Table, context: Context, line: int) -> Op:
     seed = context.seeds.get(uses or "")
     if uses not in {None, DECIDE} and seed is None:
         raise UsageError(f"{name} uses {clean(str(uses))}, which is not a seed")
-    known: set[str] | None = {*MARKS, "user", "change"} | (
-        {key for key, _ in seed.save} if seed else set()
-    )
-    if uses == DECIDE:
+    known: set[str] | None = set()
+    if seed is not None:
+        known = {*MARKS, "user", *(key for key, _ in seed.save)}
+    elif uses == DECIDE:
         known = None
-    request = parse_request(data, text, name, known, context.environment)
+    writes = text.partition(" ")[0] in WRITES
+    request = parse_request(
+        data,
+        text,
+        name,
+        known if known is None or not writes else {*known, "change"},
+        context.environment,
+    )
     look_text = data.text("look")
     look = None
     if look_text is not None and look_text != DECIDE:
-        look = Request(*pair(look_text, f"{name}.look", ("GET",), known, context.environment))
+        found = known if known is None else {*known, "change"}
+        look = Request(*pair(look_text, f"{name}.look", ("GET",), found, context.environment))
     waits = data.number("wait", 0, 60, context.wait)
     declared = data.text("declared")
     data.done()
@@ -568,6 +594,8 @@ def load(path: Path, today: datetime.date) -> Plan:
         raise UsageError(
             f"{clean(str(path))} is not a valid TOML file: {clean(str(error))}"
         ) from None
+    except RecursionError:
+        raise UsageError(f"{clean(str(path))} is nested too deeply") from None
     return parse(data, today, op_lines(text))
 
 

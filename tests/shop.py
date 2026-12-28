@@ -40,6 +40,7 @@ QUIRKS = (
     "patch-500",
     "patch-ignored",
     "notes-500",
+    "no-team-for-staff",
 )
 USERS: dict[str, tuple[str, str | None]] = {
     "ann": ("customer", "north"),
@@ -207,7 +208,15 @@ class Handler(BaseHTTPRequestHandler):
         row = self.shop.add(kind, me, body)
         if kind == "orders":
             threading.Timer(self.shop.lag, self.shop.indexed.add, [int(str(row["id"]))]).start()
-        self.reply(201, {"id": row["id"], "team": team})
+        self.reply(
+            201,
+            {
+                "id": row["id"],
+                "team": None
+                if "no-team-for-staff" in self.shop.faults and team == "staff"
+                else team,
+            },
+        )
 
     def order(self, row: Row | None, me: str | None, staff: bool) -> None:
         faults = self.shop.faults

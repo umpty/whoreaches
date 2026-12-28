@@ -205,3 +205,28 @@ def test_values_are_escaped_where_they_are_put_in_a_path() -> None:
     assert plans.fill("/o/{id}?q={marker}", values, {}, escape=True) == "/o/a%2Fb%3Fc%20d?q=x"
     assert plans.fill("{env:A}", {}, {"A": "t"}, escape=False) == "t"
     assert plans.normal("/orders/{id}?q={marker}") == "/orders/{}"
+
+
+def test_a_plan_that_is_nested_too_deeply_is_refused_and_no_crash(tmp_path: Path) -> None:
+    path = tmp_path / "deep.toml"
+    path.write_text("x = " + "[" * 100_000 + "]" * 100_000 + "\n")
+    with pytest.raises(UsageError, match="nested too deeply"):
+        plans.load(path, TODAY)
+    shallow = "[" * 40 + "]" * 40
+    assert "nested more than 32" in refused(
+        f"{USERS}{SEED}" + OP.replace("[[op]]", "[[op]]\njson = " + shallow)
+    )
+    assert plans.depth({"a": [{"b": [1]}]}) == 4
+    assert plans.depth("text") == 0
+
+
+def test_a_placeholder_needs_a_value_where_it_is_used() -> None:
+    assert "{marker}" in refused(
+        f"{USERS}{SEED}" + OP.replace('uses = "order"\n', "").replace("{id}", "?q={marker}")
+    )
+    assert "{change}" in refused(f"{USERS}{SEED}" + OP.replace("{id}", "{id}?c={change}"))
+    write = (
+        OP.replace('"GET /orders/{id}"', '"PATCH /orders/{id}"')
+        + 'look = "GET /orders/{id}?c={change}"\njson = { a = "{change}" }\n'
+    )
+    assert parse(f"{USERS}{SEED}{write}").ops[0].request.is_write

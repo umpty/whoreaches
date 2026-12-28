@@ -2,6 +2,7 @@
 
 import datetime
 import os
+import ssl
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -35,8 +36,12 @@ class Served:
 
 
 @contextmanager
-def serving(faults: set[str], lag: float = 0.05) -> Iterator[Served]:
+def serving(
+    faults: set[str], lag: float = 0.05, context: ssl.SSLContext | None = None
+) -> Iterator[Served]:
     server, made = shop.make_server(faults, TOKENS, "127.0.0.1", 0, lag=lag)
+    if context is not None:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

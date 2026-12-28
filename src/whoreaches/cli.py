@@ -14,7 +14,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Final, NoReturn, override
 
-from whoreaches import openapi, report
+from whoreaches import marks, openapi, report
 from whoreaches import plan as plans
 from whoreaches.clean import Secrets, clean
 from whoreaches.engine import Engine, Settings
@@ -36,6 +36,7 @@ CODES: Final = (
 )
 EXAMPLE: Final = "example: %(prog)s run --plan access.toml"
 SHORTEST_TOKEN: Final = 8
+WRITE_REQUESTS: Final = 5
 
 
 class Parser(argparse.ArgumentParser):
@@ -158,20 +159,41 @@ def shown(text: str, secrets: Secrets) -> str:
     return "\n".join(secrets.show(line) for line in text.split("\n"))
 
 
+def uses_marker(op: plans.Op) -> bool:
+    request = op.request
+    texts = [request.path, *plans.walk_strings(request.json), request.body or ""]
+    return any(f"{{{name}}}" in text for text in texts for name in marks.NAMES)
+
+
 def dry_run(plan: plans.Plan, target: plans.Target, *, changes: bool) -> str:
-    owners = [user for user in plan.users if not user.is_anonymous]
+    """What would be sent, counted the way the run counts it. A marker that lags adds requests."""
+    users = len(plan.users)
+    signed_in = [user for user in plan.users if not user.is_anonymous]
+    owners = {seed.name: len(seed.owners or signed_in) for seed in plan.seeds}
     lines = [f"nothing was sent. The target would be {clean(target.text)}", ""]
+    total = 0
     for seed in plan.seeds:
-        count = len(seed.owners or owners)
+        count = owners[seed.name]
         removal = clean(seed.remove.text) if seed.remove else "no remove"
         lines.append(f"{count} x {clean(seed.make.text)}, and {removal} for each")
+        total += 2 * count
+    anyone = max(owners.values(), default=0)
     for op in plan.ops:
         if not op.is_decided:
             lines.append(f"not tested: {clean(op.text)} still has to be decided")
         elif op.request.is_write and not changes:
             lines.append(f"not tested: {clean(op.text)} writes, and --changes was not given")
         else:
-            lines.append(f"{clean(op.text)} as each of {len(plan.users)} users, twice")
+            held = owners.get(op.uses or "", anyone)
+            if op.request.is_write:
+                count = held * users * WRITE_REQUESTS
+            else:
+                count = held * (1 + 2 * users) if op.uses else held + 2 * users
+                count += held * users if op.uses and uses_marker(op) else users * uses_marker(op)
+            lines.append(f"{clean(op.text)} as each of {users} users, twice: {count} requests")
+            total += count
+    seconds = total / plan.limits.rate
+    lines += ["", f"about {total} requests, so about {seconds:.0f} seconds at the pace"]
     return "\n".join(lines) + "\n"
 
 

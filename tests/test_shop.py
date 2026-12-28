@@ -291,3 +291,15 @@ def test_a_user_who_makes_nothing_and_is_always_refused_is_not_tested(tmp_path: 
     assert {c.state for (_, role), c in cells if role == "support"} == {"untested"}
     assert {c.state for (_, role), c in cells if role == "admin"} == {"ok"}
     assert any("sam: nothing showed that the credentials" in why for why in report.reasons(summary))
+
+
+def test_a_record_whose_answer_lacks_a_value_is_removed_and_its_owner_is_not_tested() -> None:
+    with serving({"no-team-for-staff"}) as served:
+        summary, _ = harness.run(EXAMPLE, served.port)
+        assert counts(served) == INITIAL
+    assert summary.result.left_behind == []
+    assert report.exit_code(summary) == report.NOT_TESTED
+    assert any(
+        "sam made a order, and the answer has no usable team" in w for w in report.reasons(summary)
+    )
+    assert summary.kept == []

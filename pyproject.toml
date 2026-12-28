@@ -29,6 +29,7 @@ dev = [
     "pytest>=9",
     "pytest-cov>=7.1",
     "ruff>=0.17",
+    "trustme>=1.2.1",
     "types-pyyaml>=6.0.12",
 ]
 licenses = ["pip-licenses>=6"]

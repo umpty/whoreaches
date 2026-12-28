@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from whoreaches import marks
+from whoreaches import plan as plans
 from whoreaches.clean import clean
 from whoreaches.errors import StopError
 from whoreaches.marks import Finder, Hit
@@ -65,7 +66,7 @@ class Engine:
         self.proved: set[str] = set()
         self.reasons: dict[tuple[str, str], str] = {}
         self.fresh: list[Record] = []
-        self.echoed: dict[tuple[str, str], set[str]] = {}
+        self.echoed: dict[tuple[str, str, str], set[str]] = {}
 
     def run(self) -> Result:
         writes = Writes(self)
@@ -108,6 +109,14 @@ class Engine:
         return found
 
     def build(self, request: Request, user: User, values: Mapping[str, str]) -> Sent:
+        try:
+            return self.assemble(request, user, values)
+        except KeyError as error:
+            raise StopError(
+                f"{request.text} uses {{{error.args[0]}}}, which has no value here"
+            ) from None
+
+    def assemble(self, request: Request, user: User, values: Mapping[str, str]) -> Sent:
         path = self.client.target.prefix + fill(request.path, values, self.environment, escape=True)
         if len(path) > LONGEST_PATH or not PATH.fullmatch(path) or path.startswith("//"):
             raise StopError(f"a request path is not usable: {clean(path[:80])}")
@@ -179,18 +188,38 @@ class Engine:
         except ValueError, RecursionError:
             document = None
         self.proved.add(owner.name)
-        for name, place in seed.save:
-            value = extract(document, place)
-            if value is None:
-                self.result.left_behind.append(
-                    f"{label}: the answer has no usable {name}, so it cannot be removed. "
-                    f"Its marker is {mark.token}"
-                )
-                return f"{owner.name} made a {seed.name}, and the answer has no usable {name}"
-            record.saved[name] = value
+        missing = [name for name, place in seed.save if self.keep(record, name, place, document)]
         record.pending = False
         self.journal.write()
+        if missing:
+            return self.unusable(seed, owner, record, missing)
         return record
+
+    @staticmethod
+    def keep(record: Record, name: str, place: str, document: object) -> bool:
+        """Saves a value of the answer. True when the answer has no usable value there."""
+        value = extract(document, place)
+        if value is not None:
+            record.saved[name] = value
+        return value is None
+
+    def unusable(self, seed: Seed, owner: User, record: Record, missing: list[str]) -> str:
+        """A record whose answer lacks a value. It is removed when the removal can do without it."""
+        label = f"{seed.name} of {owner.name}"
+        needs = set(plans.names_in(seed.remove.path)) if seed.remove else set(missing)
+        reason = (
+            f"{owner.name} made a {seed.name}, and the answer has no usable {', '.join(missing)}"
+        )
+        if needs & set(missing) or seed.remove is None:
+            record.pending = True
+            self.journal.write()
+            self.result.left_behind.append(
+                f"{label}: the answer has no usable {', '.join(missing)}, so it cannot be "
+                f"removed. Its marker is {record.mark.token}"
+            )
+        else:
+            self.drop(record)
+        return reason
 
     def drop(self, record: Record) -> None:
         """Removes a record that was made, and tells what could not be removed."""
@@ -243,7 +272,7 @@ class Engine:
         texts = [request.path, *walk_strings(request.json), request.body or ""]
         if not any(f"{{{name}}}" in text for text in texts for name in marks.NAMES):
             return set()
-        key = (ask.op.text, ask.reader.name)
+        key = (ask.op.text, ask.reader.name, ask.owner.name if ask.owner else "")
         if key not in self.echoed:
             fake = marks.make("nobody", "echo")
             values = self.values(ask.owner, ask.record) | fake.values()
