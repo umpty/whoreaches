@@ -35,6 +35,9 @@ rules = { guest = "none", customer = "own" }
 """
 
 
+FULL = f"{USERS}{SEED}{OP}"
+
+
 def parse(text: str) -> plans.Plan:
     return plans.parse(tomllib.loads(text), TODAY)
 
@@ -158,27 +161,31 @@ def test_the_target_is_a_host_and_nothing_else() -> None:
 
 def test_an_agreement_is_at_most_a_year_ahead_and_says_who() -> None:
     top = 'target = "http://shop.example"\n[agreement]\nhost = "Shop.Example"\nby = "Kim"\n'
-    plan = parse(f"{top}until = 2027-03-31\n{USERS}")
+    plan = parse(f"{top}until = 2027-03-31\n{FULL}")
     assert plan.agreement == plans.Agreement("shop.example", "Kim", datetime.date(2027, 3, 31))
     assert "more than a year" in refused(f"{top}until = 2028-03-31\n{USERS}")
-    assert "who agreed" in refused(top.replace('"Kim"', '" "') + f"until = 2027-03-31\n{USERS}")
-    assert "needs until" in refused(f"{top}\n{USERS}")
+    assert "who agreed" in refused(top.replace('"Kim"', '" "') + f"until = 2027-03-31\n{FULL}")
+    assert "needs until" in refused(f"{top}\n{FULL}")
 
 
 def test_limits_have_a_ceiling() -> None:
-    assert parse(f"rate = 5\n{USERS}").limits.rate == 5.0
-    assert "from 0.1 to 5" in refused(f"rate = 6\n{USERS}")
-    assert "from 0.1 to 5" in refused(f"rate = 0\n{USERS}")
-    assert "wrong kind" in refused(f"rate = true\n{USERS}")
+    assert parse(f"rate = 5\n{FULL}").limits.rate == 5.0
+    assert "from 0.1 to 5" in refused(f"rate = 6\n{FULL}")
+    assert "from 0.1 to 5" in refused(f"rate = 0\n{FULL}")
+    assert "wrong kind" in refused(f"rate = true\n{FULL}")
 
 
 def test_a_roles_cannot_mix_anonymous_and_signed_in_users() -> None:
-    assert "mixes" in refused(USERS.replace('role = "customer"', 'role = "guest"'))
+    assert "mixes" in refused(
+        USERS.replace('role = "customer"', 'role = "guest"')
+        + SEED
+        + OP.replace('rules = { guest = "none", customer = "own" }', 'rules = { guest = "none" }')
+    )
 
 
 def test_a_seed_may_only_name_users_who_can_own() -> None:
-    assert "who cannot own" in refused(f"{USERS}{SEED}" + 'as = ["guest"]\n')
-    assert "who cannot own" in refused(f"{USERS}{SEED}" + 'as = ["nobody"]\n')
+    assert "who cannot own" in refused(f"{USERS}{SEED}" + 'as = ["guest"]\n' + OP)
+    assert "who cannot own" in refused(f"{USERS}{SEED}" + 'as = ["nobody"]\n' + OP)
 
 
 def test_a_plan_that_is_not_toml_or_too_large_or_missing(tmp_path: Path) -> None:
