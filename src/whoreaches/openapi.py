@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-import yaml
+lazy import yaml
 
 from whoreaches.clean import clean
 from whoreaches.errors import UsageError

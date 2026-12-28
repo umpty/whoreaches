@@ -83,6 +83,7 @@ class Engine:
             else:
                 self.read(number, op)
         self.judge_credentials()
+        self.judge_vacuous()
         self.result.requests = self.client.count
         return self.result
 
@@ -452,6 +453,22 @@ class Engine:
         cell.note("leak")
         if LEVEL_ORDER.index(finding.level) > LEVEL_ORDER.index(cell.level or "none"):
             cell.level = finding.level
+
+    def judge_vacuous(self) -> None:
+        """A rule that nobody else's data could break has not been tested."""
+        for number, op in enumerate(self.plan.ops):
+            if number in self.result.skipped or not op.is_decided:
+                continue
+            owners = self.owners_for(op.uses)
+            for role in self.plan.roles:
+                level = op.level(role)
+                members = [user for user in self.plan.users if user.role == role]
+                if level in {"own", "team"} and not any(
+                    not allowed(level, user, owner) for user in members for owner in owners
+                ):
+                    self.result.cell(number, role).note(
+                        "untested", f"{role}: nobody else has data that could reach them"
+                    )
 
     def judge_credentials(self) -> None:
         """A user whose credentials were never seen to work was perhaps tested as a guest."""

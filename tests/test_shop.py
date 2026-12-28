@@ -1,6 +1,7 @@
 """The faults of the shop are found, the repairs hold, and nothing of the real data is touched."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -303,3 +304,28 @@ def test_a_record_whose_answer_lacks_a_value_is_removed_and_its_owner_is_not_tes
         "sam made a order, and the answer has no usable team" in w for w in report.reasons(summary)
     )
     assert summary.kept == []
+
+
+def test_a_rule_that_nobody_else_could_break_is_not_tested(tmp_path: Path) -> None:
+    text = EXAMPLE.read_text().replace("[[seed]]", '[[seed]]\nas = ["ann"]')
+    for name in ("bob", "cleo"):
+        text = re.sub(rf"\[user\.{name}\].*?\n\n", "", text, flags=re.DOTALL)
+    plan = tmp_path / "plan.toml"
+    plan.write_text(text)
+    with serving(set()) as served:
+        summary, _ = harness.run(plan, served.port)
+    cells = summary.result.cells.items()
+    assert {c.state for (_, role), c in cells if role == "customer"} == {"untested"}
+    assert any(
+        "customer: nobody else has data that could reach them" in w for w in report.reasons(summary)
+    )
+    assert report.exit_code(summary) == report.NOT_TESTED
+
+
+def test_a_role_is_tested_when_one_of_its_users_could_be_reached(tmp_path: Path) -> None:
+    plan = tmp_path / "plan.toml"
+    plan.write_text(EXAMPLE.read_text().replace("[[seed]]", '[[seed]]\nas = ["ann"]'))
+    with serving(set()) as served:
+        summary, _ = harness.run(plan, served.port)
+    reasons = " ".join(report.reasons(summary))
+    assert "nobody else has data" not in reasons

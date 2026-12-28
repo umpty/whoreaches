@@ -5,7 +5,6 @@ import errno
 import os
 import shlex
 import signal
-import ssl
 import sys
 import time
 from collections.abc import Sequence
@@ -13,16 +12,17 @@ from importlib.metadata import version
 from pathlib import Path
 from types import FrameType
 from typing import Final, NoReturn, override
+lazy import ssl
 
-from whoreaches import marks, openapi, report
-from whoreaches import plan as plans
-from whoreaches.clean import Secrets, clean
-from whoreaches.engine import Engine, Settings
-from whoreaches.errors import Interrupted, StopError, UsageError
-from whoreaches.records import Journal, left_over, state_file
-from whoreaches.results import split_accepted
-from whoreaches.scope import Pace, allowed
-from whoreaches.wire import Client, Options
+lazy from whoreaches import marks, openapi, report
+lazy from whoreaches import plan as plans
+lazy from whoreaches.clean import Secrets, clean
+lazy from whoreaches.engine import Engine, Settings
+lazy from whoreaches.errors import Interrupted, StopError, UsageError
+lazy from whoreaches.records import Journal, left_over, state_file
+lazy from whoreaches.results import split_accepted
+lazy from whoreaches.scope import Pace, allowed
+lazy from whoreaches.wire import Client, Options
 
 PROGRAM: Final = "whoreaches"
 CLOSED_PIPE: Final = errno.EINVAL if sys.platform == "win32" else errno.EPIPE

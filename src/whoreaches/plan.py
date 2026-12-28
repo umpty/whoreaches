@@ -628,6 +628,8 @@ def parse(data: dict[str, object], today: datetime.date, lines: list[int] | None
     for number, item in enumerate(top.items("op"), start=1):
         line = lines[number - 1] if lines and number <= len(lines) else 1
         ops.append(parse_op(Table(item, f"op {number}"), context, line))
+    if not ops:
+        raise UsageError("the plan has no operations")
     if len(ops) > MOST_OPS:
         raise UsageError(f"the plan has more than {MOST_OPS} operations")
     texts = [op.text for op in ops]

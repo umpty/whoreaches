@@ -230,3 +230,7 @@ def test_a_placeholder_needs_a_value_where_it_is_used() -> None:
         + 'look = "GET /orders/{id}?c={change}"\njson = { a = "{change}" }\n'
     )
     assert parse(f"{USERS}{SEED}{write}").ops[0].request.is_write
+
+
+def test_a_plan_without_operations_tests_nothing_and_is_refused() -> None:
+    assert "no operations" in refused(f"{USERS}{SEED}")
