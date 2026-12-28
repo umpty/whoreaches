@@ -32,7 +32,7 @@ class Finding:
     role: str
     owners: list[str]
     vias: list[str]
-    wheres: dict[str, str]
+    places: dict[str, str]
     kinds: dict[str, str]
     status: int | None
     request: str
@@ -42,7 +42,7 @@ class Finding:
 
     @property
     def where(self) -> str:
-        return next(iter(self.wheres.values()))
+        return next(iter(self.places.values()))
 
     @property
     def kind(self) -> str:
@@ -50,8 +50,8 @@ class Finding:
 
     def add(self, owner: str, via: str | None, level: str, where: tuple[str, str, str]) -> None:
         normal, actual, kind = where
-        if len(self.wheres) < MOST_PLACES and normal not in self.wheres:
-            self.wheres[normal] = actual
+        if len(self.places) < MOST_PLACES and normal not in self.places:
+            self.places[normal] = actual
             self.kinds[normal] = kind
         if owner not in self.owners:
             self.owners.append(owner)

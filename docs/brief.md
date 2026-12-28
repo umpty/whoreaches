@@ -23,7 +23,7 @@ Run on 2026-12-28 in containers, against the API in `tests/shop.py` with all fau
 |---|---|---|---|---|
 | api-auth-matrix (main of 2026-12-01, MIT) | Used | The closest: OpenAPI in, a table of operations by role, a policy file, an operation without a rule is named | By status only. `GET /orders` is 200 for every role and so it is good, while the answer of ann holds the orders of bob. A delete on a record that does not exist is 404 for every role and is shown as refused, so it says "denied" about what was never tried. Records have to exist beforehand, with ids in the file. A few weeks old, no release | The table, the OpenAPI input, the operation without a rule |
 | Hadrian 1.0.0 (Apache-2.0) | Used | Roles in a file, REST, GraphQL and gRPC, a request log | Run twice against the shop: it loaded no templates with the layout of its own documents and found nothing. Its reading template goes by the status and is marked as needing a language model to sort the results. It also writes and deletes to find out | The idea of making, attacking and looking |
-| Autorize, AuthMatrix | Read, the manuals | Good for clicking through a site in Burp | By hand, needs Burp | |
+| Burp extensions for roles (AuthMatrix and others) | Read, the manuals | Good for clicking through a site in Burp | By hand, needs Burp | |
 | authz0 | Read | URLs and roles from a HAR file | Last release 2022, by status | |
 | Schemathesis | Read | Finds errors from the description | Does not know roles | |
 

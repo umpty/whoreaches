@@ -142,10 +142,10 @@ def test_findings_say_where_and_in_which_form() -> None:
         summary, _ = harness.run(EXAMPLE, served.port)
     by_op = {(f.op, f.reader): f for f in summary.kept}
     assert by_op["GET /orders", "ann"].kind == "base64"
-    assert "cursor" in by_op["GET /orders", "ann"].wheres.values()
+    assert "cursor" in by_op["GET /orders", "ann"].places.values()
     order = by_op["GET /orders/{id}", "ann"]
-    assert "header x_owner" in order.wheres.values()
-    assert "error" in order.wheres.values()
+    assert "header x_owner" in order.places.values()
+    assert "error" in order.places.values()
 
 
 def test_a_name_under_a_review_is_public_only_when_the_plan_says_so(tmp_path: Path) -> None:
@@ -159,7 +159,7 @@ def test_a_name_under_a_review_is_public_only_when_the_plan_says_so(tmp_path: Pa
     assert {(f.op, f.reader) for f in private.kept} == {
         ("GET /reviews", name) for name in ("guest", "ann", "bob", "cleo")
     }
-    assert {w for f in private.kept for w in f.wheres} == {"[].display"}
+    assert {w for f in private.kept for w in f.places} == {"[].display"}
     assert {item[1] for item in public.result.public} == {"[].display"}
 
 

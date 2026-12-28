@@ -108,7 +108,7 @@ def describe(finding: Finding) -> str:
             f"{finding.status}) [{finding.fingerprint}]"
         )
     via = f" for the record of {names(finding.vias)}" if finding.vias else ""
-    places = [f"{place} ({finding.kinds[key]})" for key, place in finding.wheres.items()]
+    places = [f"{place} ({finding.kinds[key]})" for key, place in finding.places.items()]
     return (
         f"{clean(finding.request)} as {who}{via} contains the marker of {owners} in "
         f"{names(places, 2)} (status {finding.status}) [{finding.fingerprint}]"
@@ -185,7 +185,7 @@ def finding_data(finding: Finding) -> dict[str, object]:
         "owners": finding.owners,
         "records_of": finding.vias,
         "where": [
-            {"path": place, "found_as": finding.kinds[key]} for key, place in finding.wheres.items()
+            {"path": place, "found_as": finding.kinds[key]} for key, place in finding.places.items()
         ],
         "status": finding.status,
         "marker": finding.marker or None,
