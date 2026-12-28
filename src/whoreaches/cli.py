@@ -1,34 +1,407 @@
 import argparse
+import contextlib
+import datetime
 import errno
+import io
 import os
+import shlex
+import signal
 import sys
+import time
+from collections.abc import Sequence
 from importlib.metadata import version
+from pathlib import Path
+from types import FrameType
+from typing import Final, NoReturn, override
+lazy import ssl
 
-from whoreaches import greet
+lazy from whoreaches import marks, openapi, report
+lazy from whoreaches import plan as plans
+lazy from whoreaches.clean import Secrets, clean
+lazy from whoreaches.engine import Engine, Settings
+lazy from whoreaches.errors import Interrupted, StopError, UsageError
+lazy from whoreaches.records import Journal, left_over, state_file
+lazy from whoreaches.results import split_accepted
+lazy from whoreaches.scope import Pace, allowed
+lazy from whoreaches.wire import Client, Options
 
-PROGRAM = "whoreaches"
-CLOSED_PIPE = errno.EINVAL if sys.platform == "win32" else errno.EPIPE
+PROGRAM: Final = "whoreaches"
+CLOSED_PIPE: Final = errno.EINVAL if sys.platform == "win32" else errno.EPIPE
+SIGNALLED: Final = 128
+SIGNALS: Final = ("SIGINT", "SIGTERM", "SIGHUP")
+CODES: Final = (
+    "exit codes: 0 nothing leaks and everything was tested, 1 data reaches a role that may not "
+    "see or change it, 2 wrong usage or a plan that is refused, 3 the run could not finish or "
+    "records are left behind, 4 something could not be tested. The lowest of 1, 3 and 4 counts. "
+    "After a signal it is 128 plus its number"
+)
+EXAMPLE: Final = "example: %(prog)s run --plan access.toml"
+SHORTEST_TOKEN: Final = 8
+WRITE_REQUESTS: Final = 5
 
 
-def main() -> int:
-    if sys.stdout is None:
-        sys.exit(f"{PROGRAM}: there is no standard output")
-    parser = argparse.ArgumentParser(
-        prog=PROGRAM,
-        allow_abbrev=False,
-        epilog="exit codes: 0 done, 1 failed, 2 wrong usage. example: %(prog)s world",
-    )
-    parser.add_argument("name", nargs="?", default="world", help="who to greet")
+class Parser(argparse.ArgumentParser):
+    @override
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(report.WRONG_USAGE, f"{self.prog}: {clean(message)}\n")
+
+
+def say(text: str) -> None:
+    if sys.stderr is not None:
+        with contextlib.suppress(OSError, ValueError):
+            sys.stderr.write(text)
+            sys.stderr.flush()
+
+
+def build() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
+    parser = Parser(prog=PROGRAM, allow_abbrev=False, epilog=f"{CODES}. {EXAMPLE}")
     parser.add_argument("--version", action="version", version=version(PROGRAM))
+    commands = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
+    run = commands.add_parser(
+        "run",
+        allow_abbrev=False,
+        help="ask as every user and look for the data of the others",
+        epilog=f"{CODES}. example: %(prog)s --plan access.toml",
+    )
+    run.add_argument("--plan", required=True, type=Path, help="the plan file")
+    run.add_argument("--target", help="the address, in place of the one in the plan")
+    run.add_argument("--openapi", type=Path, help="an OpenAPI file: operations without a rule")
+    run.add_argument("--changes", action="store_true", help="also run the operations that write")
+    run.add_argument("--json", action="store_true", help="a JSON document on standard output")
+    run.add_argument("--sarif", type=Path, help="write SARIF 2.1.0 to this file")
+    run.add_argument("--audit", type=Path, help="append every request to this file")
+    run.add_argument("--dry-run", action="store_true", help="show what would be sent")
+    run.add_argument(
+        "--quiet", action="store_true", help="leaks and what is not tested, on standard error only"
+    )
+    run.add_argument("--verbose", action="store_true", help="also name what is public by plan")
+    clean_up = commands.add_parser(
+        "clean",
+        allow_abbrev=False,
+        help="remove the records of a run that was killed",
+        epilog=f"{CODES}. example: %(prog)s --plan access.toml",
+    )
+    clean_up.add_argument("--plan", required=True, type=Path, help="the plan file")
+    clean_up.add_argument("--target", help="the address, in place of the one in the plan")
+    init = commands.add_parser(
+        "init",
+        allow_abbrev=False,
+        help="write a plan from an OpenAPI file, with every rule on decide",
+        epilog="example: %(prog)s api.yaml --role guest --role user --role admin > access.toml",
+    )
+    init.add_argument("openapi", type=Path, help="an OpenAPI file, JSON or YAML")
+    init.add_argument("--role", action="append", help="a role of the API, as often as needed")
+    init.add_argument("--target", default="http://127.0.0.1:8000", help="the address to test")
+    return parser, {"run": run, "clean": clean_up, "init": init}
+
+
+def today() -> datetime.date:
+    return datetime.datetime.now().astimezone().date()
+
+
+def choose_target(plan: plans.Plan, option: str | None) -> plans.Target:
+    if option is not None:
+        return plans.parse_target(option)
+    if plan.target is None:
+        raise UsageError("the plan has no target, and --target was not given")
+    return plan.target
+
+
+def read_environment(plan: plans.Plan, secrets: Secrets) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for name in plan.environment:
+        value = os.environ.get(name)
+        if not value:
+            raise UsageError(f"the environment variable {name} is not set")
+        if "\n" in value or "\r" in value or "\0" in value:
+            raise UsageError(f"the environment variable {name} holds a line break")
+        found[name] = value
+        secrets.add(value)
+    for user in plan.users:
+        for name in plans.names_in(user.value or ""):
+            if name.startswith("env:") and len(found[name[4:]]) < SHORTEST_TOKEN:
+                raise UsageError(
+                    f"the credentials of {clean(user.name)} are too short to be hidden"
+                )
+        if user.value:
+            secrets.add(plans.fill(user.value, {}, found, escape=False))
+    return found
+
+
+def make_context(plan: plans.Plan) -> ssl.SSLContext:
+    try:
+        return ssl.create_default_context(cafile=plan.ca)
+    except OSError, ssl.SSLError:
+        raise UsageError("the file named in ca cannot be read as certificates") from None
+
+
+def connect(plan: plans.Plan, target: plans.Target, addresses: list[str]) -> Client:
+    context = make_context(plan) if target.scheme == "https" else None
+    options = Options(plan.agreement, plan.limits.timeout, context, plan.contact, today)
+    return Client(target, addresses, Pace(plan.limits.rate), options)
+
+
+def open_private(path: Path, *, append: bool) -> int:
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
+    try:
+        return os.open(path, flags, 0o600)
+    except OSError as error:
+        raise UsageError(f"{clean(str(path))} cannot be written: {error.strerror}") from None
+
+
+def write_file(path: Path, text: str, secrets: Secrets) -> None:
+    descriptor = open_private(path, append=False)
+    with os.fdopen(descriptor, "w") as stream:
+        stream.write(secrets.hide(text))
+
+
+def shown(text: str, secrets: Secrets) -> str:
+    return "\n".join(secrets.show(line) for line in text.split("\n"))
+
+
+def uses_marker(op: plans.Op) -> bool:
+    request = op.request
+    texts = [request.path, *plans.walk_strings(request.json), request.body or ""]
+    return any(f"{{{name}}}" in text for text in texts for name in marks.NAMES)
+
+
+def dry_run(plan: plans.Plan, target: plans.Target, *, changes: bool) -> str:
+    """What would be sent, counted the way the run counts it. A marker that lags adds requests."""
+    users = len(plan.users)
+    signed_in = [user for user in plan.users if not user.is_anonymous]
+    owners = {seed.name: len(seed.owners or signed_in) for seed in plan.seeds}
+    lines = [f"nothing was sent. The target would be {clean(target.text)}", ""]
+    total = 0
+    for seed in plan.seeds:
+        count = owners[seed.name]
+        removal = clean(seed.remove.text) if seed.remove else "no remove"
+        lines.append(f"{count} x {clean(seed.make.text)}, and {removal} for each")
+        total += 2 * count
+    anyone = max(owners.values(), default=0)
+    for op in plan.ops:
+        if not op.is_decided:
+            lines.append(f"not tested: {clean(op.text)} still has to be decided")
+        elif op.request.is_write and not changes:
+            lines.append(f"not tested: {clean(op.text)} writes, and --changes was not given")
+        else:
+            held = owners.get(op.uses or "", anyone)
+            if op.request.is_write:
+                count = held * users * WRITE_REQUESTS
+            else:
+                count = held * (1 + 2 * users) if op.uses else held + 2 * users
+                count += held * users if op.uses and uses_marker(op) else users * uses_marker(op)
+            lines.append(f"{clean(op.text)} as each of {users} users, twice: {count} requests")
+            total += count
+    seconds = total / plan.limits.rate
+    lines += ["", f"about {total} requests, so about {seconds:.0f} seconds at the pace"]
+    return "\n".join(lines) + "\n"
+
+
+def run_command(args: argparse.Namespace) -> int:
+    started = datetime.datetime.now(datetime.UTC)
+    plan = plans.load(args.plan, today())
+    target = choose_target(plan, args.target)
+    secrets = Secrets()
+    environment = read_environment(plan, secrets)
+    spec = openapi.load(args.openapi) if args.openapi else None
+    if args.dry_run:
+        sys.stdout.write(shown(dry_run(plan, target, changes=args.changes), secrets))
+        return report.CLEAN
+    addresses = allowed(target, plan.agreement, today())
+    path = state_file(args.plan, target.text)
+    if left_over(path) or path.exists():
+        raise UsageError(
+            "records of an earlier run are left behind. Remove them with: "
+            f"{PROGRAM} clean --plan {shlex.quote(clean(str(args.plan)))}"
+            + (f" --target {shlex.quote(clean(args.target))}" if args.target else "")
+        )
+    journal = Journal(path)
+    audit = Audit(args.audit, secrets, target.text) if args.audit else None
+    client = connect(plan, target, addresses)
+    engine = Engine(
+        plan, client, environment, journal, Settings(args.changes, today, time.sleep, audit)
+    )
+    try:
+        signalled = execute(engine)
+    finally:
+        if audit is not None:
+            audit.close()
+    result = engine.result
+    kept, accepted, notes = split_accepted(result.findings, plan.accept, today())
+    missing = (
+        [
+            f"{one}: the plan has no rule for it"
+            for one in openapi.without_rule(spec, [op.text for op in plan.ops])
+        ]
+        if spec
+        else []
+    )
+    summary = report.Summary(
+        plan,
+        result,
+        kept,
+        accepted,
+        notes,
+        target.text,
+        started,
+        version(PROGRAM),
+        args.changes,
+        signalled,
+        missing,
+    )
+    emit(summary, args, secrets)
+    return report.exit_code(summary)
+
+
+class Audit:
+    """One line for every request, in a file that only the owner can read."""
+
+    def __init__(self, path: Path, secrets: Secrets, target: str) -> None:
+        self.stream = os.fdopen(open_private(path, append=True), "a")
+        self.secrets = secrets
+        self.target = target
+
+    def __call__(self, line: str) -> None:
+        stamp = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
+        self.stream.write(f"{stamp} {self.secrets.show(f'{self.target} {line}')}\n")
+        self.stream.flush()
+
+    def close(self) -> None:
+        self.stream.close()
+
+
+def execute(engine: Engine) -> int | None:
+    """Runs, and always removes what was made. A second signal during that gives up."""
+    client = engine.client
+
+    def handler(number: int, _frame: FrameType | None) -> None:
+        client.signalled = number
+
+    previous = {
+        name: signal.signal(getattr(signal, name), handler)
+        for name in SIGNALS
+        if hasattr(signal, name)
+    }
+    signalled: int | None = None
+    result = engine.result
     try:
         try:
-            name: str = parser.parse_args().name
-            sys.stdout.write(f"{greet(name)}\n")
+            engine.run()
+        except Interrupted as stop:
+            signalled = stop.number
+            result.unfinished = "a signal ended the run"
+        except StopError as error:
+            result.unfinished = str(error)
+        client.signalled = None
+        try:
+            engine.clean_up()
+        except Interrupted as stop:
+            signalled = signalled or stop.number
+            result.left_behind.append("removing was stopped by a second signal")
+        except StopError as error:
+            result.left_behind.append(str(error))
+    finally:
+        for name, old in previous.items():
+            signal.signal(getattr(signal, name), old)
+    result.requests = client.count
+    told = " ".join(result.left_behind)
+    for record in engine.journal.open.values():
+        label = f"{record.seed} of {record.owner}"
+        if label not in told:
+            result.left_behind.append(f"{label} could not be removed")
+    return signalled
+
+
+def emit(summary: report.Summary, args: argparse.Namespace, secrets: Secrets) -> None:
+    if args.sarif is not None:
+        write_file(args.sarif, report.dumps(report.sarif(summary, args.plan.as_posix())), secrets)
+    if args.json:
+        sys.stdout.write(secrets.hide(report.dumps(report.document(summary))))
+    elif not args.quiet:
+        sys.stdout.write(shown(report.text(summary, verbose=args.verbose), secrets))
+    else:
+        for line in report.text(summary).splitlines():
+            if line.startswith(("LEAK", "not tested", "left behind", "stopped")):
+                say(secrets.show(line) + "\n")
+
+
+def clean_command(args: argparse.Namespace) -> int:
+    plan = plans.load(args.plan, today())
+    target = choose_target(plan, args.target)
+    secrets = Secrets()
+    environment = read_environment(plan, secrets)
+    path = state_file(args.plan, target.text)
+    records = left_over(path)
+    if not records:
+        sys.stdout.write("nothing is left behind\n")
+        path.unlink(missing_ok=True)
+        return report.CLEAN
+    addresses = allowed(target, plan.agreement, today())
+    journal = Journal(path)
+    engine = Engine(
+        plan, connect(plan, target, addresses), environment, journal, Settings(False, today)
+    )
+    for record in records:
+        journal.open[record.key] = record
+    journal.next = max(journal.open) + 1
+    known = ({seed.name for seed in plan.seeds}, {user.name for user in plan.users})
+    removed, told = 0, []
+    for record in list(journal.open.values()):
+        label = f"{clean(record.seed)} of {clean(record.owner)}"
+        if record.seed not in known[0] or record.owner not in known[1]:
+            told.append(f"{label}: the plan does not know it")
+        elif record.pending:
+            told.append(f"{label}: it may have been made. Its marker is {record.mark.token}")
+            journal.forget(record)
+        else:
+            engine.drop(record)
+            removed += not journal.has(record)
+    told += engine.result.left_behind
+    for line in told:
+        sys.stdout.write(secrets.show(f"left behind: {line}") + "\n")
+    sys.stdout.write(f"{removed} removed, {len(told)} left\n")
+    return report.UNFINISHED if told else report.CLEAN
+
+
+def init_command(args: argparse.Namespace) -> int:
+    roles = list(dict.fromkeys(args.role or ["guest", "user", "admin"]))
+    for role in roles:
+        if not plans.NAME.fullmatch(role):
+            raise UsageError(f"{clean(role)} is not a role name")
+    plans.parse_target(args.target)
+    spec = openapi.load(args.openapi)
+    sys.stdout.write(openapi.write(spec, roles, args.target))
+    return report.CLEAN
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    if sys.stdout is None:
+        sys.exit(f"{PROGRAM}: there is no standard output")
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+    code = report.CLEAN
+    try:
+        try:
+            args = build()[0].parse_args(argv)
+            commands = {"run": run_command, "clean": clean_command, "init": init_command}
+            code = commands[args.command](args)
+        except UsageError as error:
+            say(f"{PROGRAM}: {clean(str(error))}\n")
+            code = report.WRONG_USAGE
+        except StopError as error:
+            say(f"{PROGRAM}: {clean(str(error))}\n")
+            code = report.UNFINISHED
+        except Interrupted as stop:
+            code = SIGNALLED + stop.number
+        except KeyboardInterrupt:
+            code = SIGNALLED + signal.SIGINT
         finally:
             sys.stdout.flush()
     except OSError as error:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         if error.errno != CLOSED_PIPE:
-            sys.stderr.write(f"{PROGRAM}: {error.strerror}\n")
+            say(f"{PROGRAM}: {error.strerror}\n")
             return 1
-    return 0
+    return code

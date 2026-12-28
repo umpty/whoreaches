@@ -1,0 +1,105 @@
+target = "http://127.0.0.1:8000"
+
+[user.guest]
+role = "guest"
+anonymous = true
+
+[user.ann]
+role = "customer"
+team = "north"
+header = "Authorization"
+value = "Bearer {env:ANN_TOKEN}"
+
+[user.bob]
+role = "customer"
+team = "south"
+header = "Authorization"
+value = "Bearer {env:BOB_TOKEN}"
+
+[user.cleo]
+role = "customer"
+team = "north"
+header = "Authorization"
+value = "Bearer {env:CLEO_TOKEN}"
+
+[user.sam]
+role = "support"
+header = "Authorization"
+value = "Bearer {env:SAM_TOKEN}"
+
+[user.root]
+role = "admin"
+header = "Authorization"
+value = "Bearer {env:ROOT_TOKEN}"
+
+[[seed]]
+name = "order"
+request = "POST /orders"
+json = { items = [{ name = "tea", customer = { phone = "{phone}", mail = "{email}" } }], note = "{marker}" }
+save = { id = "id", team = "team" }
+remove = "DELETE /orders/{id}"
+
+[[seed]]
+name = "note"
+request = "POST /notes"
+json = { text = "{marker}" }
+save = { id = "id" }
+remove = "DELETE /notes/{id}"
+
+[[seed]]
+name = "review"
+request = "POST /reviews"
+json = { display = "{marker}", text = "{marker}" }
+save = { id = "id" }
+remove = "DELETE /reviews/{id}"
+
+[[op]]
+request = "GET /orders/{id}"
+uses = "order"
+rules = { guest = "none", customer = "own", support = "all", admin = "all" }
+
+[[op]]
+request = "GET /orders"
+rules = { guest = "none", customer = "own", support = "all", admin = "all" }
+
+[[op]]
+request = "GET /orders/search?q={marker}"
+uses = "order"
+rules = { guest = "none", customer = "own", support = "all", admin = "all" }
+
+[[op]]
+request = "GET /orders/{id}/invoice"
+uses = "order"
+rules = { guest = "none", customer = "own", support = "all", admin = "all" }
+
+[[op]]
+request = "GET /teams/{team}/orders"
+uses = "order"
+rules = { guest = "none", customer = "team", support = "all", admin = "all" }
+
+[[op]]
+request = "GET /reviews"
+rules = { guest = "none", customer = "own", support = "all", admin = "all" }
+
+[[op]]
+request = "GET /notes/{id}"
+uses = "note"
+rules = { guest = "none", customer = "own", support = "all", admin = "all" }
+
+[[op]]
+request = "PATCH /notes/{id}"
+uses = "note"
+json = { text = "{change}" }
+look = "GET /notes/{id}"
+rules = { guest = "none", customer = "own", support = "own", admin = "all" }
+
+[[op]]
+request = "DELETE /notes/{id}"
+uses = "note"
+look = "GET /notes/{id}"
+rules = { guest = "none", customer = "own", support = "own", admin = "all" }
+
+[[public]]
+field = "[].display"
+reason = "the name of the reviewer is shown under every review"
+request = "GET /reviews"
