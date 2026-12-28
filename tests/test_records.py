@@ -1,12 +1,13 @@
 import json
 import stat
+import sys
 from pathlib import Path
 
 import pytest
 
 from whoreaches import marks
 from whoreaches.errors import UsageError
-from whoreaches.records import Journal, Record, left_over, state_file
+from whoreaches.records import Journal, Record, left_over, state_directory, state_file
 
 
 def record(seed: str = "order", owner: str = "ann") -> Record:
@@ -18,8 +19,9 @@ def test_the_journal_is_written_before_anything_else_and_private(tmp_path: Path)
     journal = Journal(path)
     one = record()
     journal.add(one)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
     [entry] = json.loads(path.read_text())
     assert entry["saved"] == {"id": "7"}
     assert entry["token"] == one.mark.token
@@ -75,3 +77,14 @@ def test_a_journal_without_a_file_only_counts() -> None:
     assert journal.has(one)
     journal.forget(one)
     assert not journal.has(one)
+
+
+def test_the_state_directory_follows_the_variable_and_then_the_platform(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    assert state_directory() == tmp_path
+    monkeypatch.setenv("XDG_STATE_HOME", "relative/place")
+    assert state_directory().is_absolute()
+    monkeypatch.delenv("XDG_STATE_HOME")
+    assert state_directory().is_absolute()

@@ -2,6 +2,7 @@ import argparse
 import contextlib
 import datetime
 import errno
+import io
 import os
 import shlex
 import signal
@@ -314,7 +315,7 @@ def execute(engine: Engine) -> int | None:
 
 def emit(summary: report.Summary, args: argparse.Namespace, secrets: Secrets) -> None:
     if args.sarif is not None:
-        write_file(args.sarif, report.dumps(report.sarif(summary, str(args.plan))), secrets)
+        write_file(args.sarif, report.dumps(report.sarif(summary, args.plan.as_posix())), secrets)
     if args.json:
         sys.stdout.write(secrets.hide(report.dumps(report.document(summary))))
     elif not args.quiet:
@@ -377,6 +378,9 @@ def init_command(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     if sys.stdout is None:
         sys.exit(f"{PROGRAM}: there is no standard output")
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
     code = report.CLEAN
     try:
         try:

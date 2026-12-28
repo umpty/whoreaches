@@ -102,10 +102,20 @@ def test_an_answer_with_very_many_hits_is_cut() -> None:
 
 def test_odd_key_names_are_not_repeated() -> None:
     one = mark()
-    found = Finder([one]).scan(
-        [], json.dumps({"a b\x1b[31m": one.token, "ok_name": one.token}).encode()
-    )
-    assert [hit.where for hit in found] == ["{key}", "ok_name"]
+    keys = [
+        "a b\x1b[31m",
+        "ok_name",
+        "line2",
+        "9f86d081884c7d659a2feaa0c55ad015",
+        "alice@example.org",
+        "x" * 40,
+        "tok-abcdef",
+    ]
+    body = {key: {"v": one.token} for key in keys}
+    found = Finder([one]).scan([], json.dumps(body).encode())
+    shown = [hit.where.removesuffix(".v") for hit in found]
+    assert shown == ["{key}", "ok_name", "line2"]
+    assert not any(key in " ".join(shown) for key in keys[3:])
 
 
 def test_paths_are_normalised_for_comparing() -> None:

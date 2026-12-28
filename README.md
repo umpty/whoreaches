@@ -102,7 +102,7 @@ Every operation says per role what is allowed:
 
 `whoreaches run --openapi api.yaml` names every operation of the file that the plan does not mention.
 
-A seed makes the data that is searched. `{marker}`, `{phone}` and `{email}` are three forms of one marker, new for every user and every run, so that a field with a format can be searched in its own form. `save` keeps values of the answer for the paths and the removal, from a place in the JSON like `id`, `order.id` or `rows[0].id`. `as` limits the users who make one.
+A seed makes the data that is searched. `{marker}`, `{phone}` and `{email}` are three forms of one marker, new for every user and every run, so that a field with a format can be searched in its own form. A phone number starts with `+990`, which is no country, and a mail address ends in `@whoreaches.invalid`. `save` keeps values of the answer for the paths and the removal, from a place in the JSON like `id`, `order.id` or `rows[0].id`. `as` limits the users who make one.
 
 An operation that has `uses` is asked once for the record of every owner, by every user. `{id}` and the other saved values are those of the owner. `{marker}` in the question is that of the owner too:
 
@@ -195,7 +195,7 @@ A leak in the table is shown once for every user and operation, with all the own
 
 ### What it does to your data
 
-Use a test environment. A run makes records with the seeds, one for every user that the seed names, and removes them again with `remove`. Nothing else is written without `--changes`. With it, an operation that writes is tried on fresh records that the run made for it, one for every pair of users, and each is removed afterwards. A real record is never named in a request, and no answer is ever stored or printed: reports have paths, names of users, and the markers that the run made.
+Use a test environment. A run makes records with the seeds, one for every user that the seed names, and removes them again with `remove`. Nothing else is written without `--changes`. With it, an operation that writes is tried on fresh records that the run made for it, one for every pair of users, and each is removed afterwards. A real record is never named in a request. No answer is printed or kept: of an answer only the values that `save` names go in the journal, and a report has paths, names of users, and the markers that the run made. In a path a key is shown when it is a plain word, letters and underscores with at most two digits at the end. Any other key is written as `{key}`, so that ids, addresses and tokens used as keys stay out.
 
 Every record is written down in a journal before the next step, in `$XDG_STATE_HOME/whoreaches`, readable by the owner only. A run that is stopped by a signal removes what it made and still reports. After `kill -9` or a power cut, the next `run` is refused until the records are removed:
 

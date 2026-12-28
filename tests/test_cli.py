@@ -4,6 +4,7 @@ import signal
 import ssl
 import stat
 import subprocess
+import sys
 from importlib.metadata import version
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from tests.servers import free_port, raw, reply
 from whoreaches.clean import Secrets
 from whoreaches.cli import Audit, shown, write_file
 
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="no such signal or permission bits")
 INITIAL = {"orders": 3, "notes": 1, "reviews": 1}
 
 
@@ -108,7 +110,7 @@ def test_no_token_is_in_any_output(program: Program, tmp_path: Path) -> None:
     assert wrong.returncode == 2
     assert "too short" in wrong.stderr
     for path in (sarif, audit):
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert sys.platform == "win32" or stat.S_IMODE(path.stat().st_mode) == 0o600
     assert len(audit.read_text().splitlines()) > 10
 
 
@@ -335,6 +337,7 @@ def test_an_operation_of_the_spec_without_a_rule_is_named(program: Program) -> N
     assert "not tested: DELETE /drafts/{id}: the plan has no rule for it" in done.stdout
 
 
+@POSIX
 def test_a_signal_halfway_stops_removes_what_was_made_and_still_reports(program: Program) -> None:
     with serving(set()) as served:
         process = program.start(
@@ -350,12 +353,13 @@ def test_a_signal_halfway_stops_removes_what_was_made_and_still_reports(program:
     assert extra > 0
 
 
+@POSIX
 def test_a_run_that_was_killed_leaves_a_journal_and_clean_removes_it(program: Program) -> None:
     with serving(set()) as served:
         target = f"http://127.0.0.1:{served.port}"
         process = program.start("run", "--plan", program.plan, "--target", target)
         wait_for(lambda: counts(served)["orders"] == INITIAL["orders"] + 2)
-        process.send_signal(signal.SIGKILL)
+        process.kill()
         process.communicate(timeout=30)
         refused = program.run("run", "--plan", program.plan, "--target", target)
         assert refused.returncode == 2
@@ -378,12 +382,13 @@ def test_a_run_that_was_killed_leaves_a_journal_and_clean_removes_it(program: Pr
     assert rerun.returncode == 0
 
 
+@POSIX
 def test_a_journal_that_cannot_be_read_is_not_taken_for_nothing(program: Program) -> None:
     with serving(set()) as served:
         target = f"http://127.0.0.1:{served.port}"
         process = program.start("run", "--plan", program.plan, "--target", target)
         wait_for(lambda: counts(served)["orders"] >= INITIAL["orders"] + 1)
-        process.send_signal(signal.SIGKILL)
+        process.kill()
         process.communicate(timeout=30)
         [journal] = (program.directory / "state" / "whoreaches").glob("*.json")
         journal.write_text("{ not a list")

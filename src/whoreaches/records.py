@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,9 +35,22 @@ class Record:
         }
 
 
+def state_directory() -> Path:
+    """Where the platform keeps state: the XDG variable when it is set, else its own place."""
+    chosen = os.environ.get("XDG_STATE_HOME")
+    if chosen and Path(chosen).is_absolute():
+        return Path(chosen)
+    home = Path.home()
+    places = {
+        "win32": Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local"),
+        "darwin": home / "Library" / "Application Support",
+    }
+    return places.get(sys.platform, home / ".local" / "state")
+
+
 def state_file(plan: Path, target: str, home: Path | None = None) -> Path:
     """One file for every plan and target, in the state directory of the user."""
-    base = home or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    base = home or state_directory()
     name = hashlib.sha256(f"{plan.resolve()}|{target}".encode()).hexdigest()[:16]
     return base / "whoreaches" / f"{name}.json"
 

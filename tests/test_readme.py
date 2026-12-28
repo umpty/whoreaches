@@ -56,7 +56,6 @@ def test_the_plan_of_the_readme_finds_a_leak_of_the_shop(tmp_path: Path) -> None
 
 def test_every_other_example_of_the_plan_is_a_good_piece_of_one() -> None:
     base = tomllib.loads(blocks("toml")[0] + NOTE)
-    base["op"] = []
     extra = [tomllib.loads(text) for text in blocks("toml")[1:]]
     assert len(extra) == 5
     for piece in extra:

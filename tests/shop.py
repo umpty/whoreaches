@@ -32,9 +32,8 @@ FAULTS = (
     "invoice-uppercase",
     "review-text",
 )
-QUIRKS = (
-    "soft-errors",
-    "status-403",
+QUIRKS = ("soft-errors", "status-403")
+BREAKS = (
     "no-staff-orders",
     "orders-500",
     "patch-500",
@@ -401,8 +400,10 @@ def make_server(
 
 def pick(text: str) -> set[str]:
     chosen = set(FAULTS) if text == "all" else set() if text == "none" else set(text.split(","))
-    if chosen - set(FAULTS) - set(QUIRKS):
-        raise SystemExit(f"unknown faults {sorted(chosen - set(FAULTS) - set(QUIRKS))}")
+    if chosen - set(FAULTS) - set(QUIRKS) - set(BREAKS):
+        raise SystemExit(
+            f"unknown faults {sorted(chosen - set(FAULTS) - set(QUIRKS) - set(BREAKS))}"
+        )
     return chosen
 
 
