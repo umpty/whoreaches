@@ -422,7 +422,7 @@ def test_fresh_records_of_a_write_are_removed_after_a_stop_halfway(tmp_path: Pat
         "PATCH /notes/{id}",
         'uses = "note"\njson = { text = "{change}" }\nlook = "GET /notes/{id}"\n',
     )
-    plan = plan_of(tmp_path, seeded(), NOTE, op("GET /notes/{id}", 'uses = "note"\n'), patch)
+    plan = plan_of(tmp_path, seeded(), NOTE, READ, op("GET /notes/{id}", 'uses = "note"\n'), patch)
     with serving(set()) as served:
         target = f"http://127.0.0.1:{served.port}"
         program.run("agree", "--plan", plan, "--target", target)

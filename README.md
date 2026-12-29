@@ -66,7 +66,7 @@ whoreaches agree --plan access.toml
 whoreaches run --plan access.toml
 ```
 
-`agree` shows every request that writes, here the records that the seed makes and removes for ann and bob, and agrees to exactly that list. Without it a run only reads, makes nothing, and names the operations that stay not tested because of it.
+`agree` shows every request that writes, here the records that the seed makes and removes for ann and bob, and agrees to exactly that list. Without it a run sends no request that writes and makes nothing, and names the operations that stay not tested because of it. `run --dry-run` shows the list first, without agreeing to it.
 
 ```
 whoreaches 0.1.0, http://127.0.0.1:8000, 2 operations, 3 users, 26 requests
@@ -89,6 +89,7 @@ git clone https://github.com/umpty/whoreaches
 cd whoreaches
 uv run python -m tests.shop --faults list-all,invoice-extra-field,patch-other &
 export ANN_TOKEN=token-ann BOB_TOKEN=token-bob CLEO_TOKEN=token-cleo SAM_TOKEN=token-sam ROOT_TOKEN=token-root
+uv run whoreaches agree --plan examples/shop.toml
 uv run whoreaches run --plan examples/shop.toml --changes
 ```
 
@@ -130,6 +131,8 @@ Before: a run without agreement only reads, and makes nothing. The records that 
 Around: with `--changes`, every read that says `watch = true` is read as every user before the first record is made, and again after the last one is removed. What already differs between two reads before anything is written is named once as changing by itself and does not count afterwards. Every other difference outside the records of this run is named, by path and never with a value, and the exit code is 5. A write cannot be called fine while no read is watched: it is not tested.
 
 After each write: an answer 2xx to a user who may not write, while the record that was asked for stays as it was, means that something else may have been changed. No more of that operation is sent, it is named, it is not tested, and the exit code is 5.
+
+In a pipeline, keep the agreed list in the repository: a person makes it with `whoreaches agree --plan access.toml --file agreed.txt` and commits it, and the pipeline runs `whoreaches run --plan access.toml --agreed agreed.txt`, which only compares and refuses, with the lines that differ, when the writes are other ones. The agreement covers method, address, user and content, so a changed body asks again. Watched reads are matched by the id of a record, never by its place in a list, every difference is counted, and what is not shown is told as a number.
 
 That is all that is promised. A write that ignores its address and changes something that no watched read shows is not seen.
 
@@ -205,7 +208,9 @@ Not tested is never good. It is the case when:
 - the owner could not look at a record that was changed, or no role was seen changing anything, so that a change could not be noticed;
 - nobody else has data that could reach a role, so that its `own` or `team` rule could not be tried;
 - the plan says `decide`, or has no rule for an operation of the OpenAPI file;
-- a write is in the plan and `--changes` was not given.
+- a write is in the plan and `--changes` was not given;
+- the writes are not agreed to, so no record was made;
+- nothing watches existing data (no `watch = true` read was answered), which a write needs before it can be called fine.
 
 A leak in the table is shown once for every user and operation, with all the owners and places that were found. `--json` has them all.
 
@@ -240,7 +245,7 @@ Every record is written down in a journal before the next step, in `$XDG_STATE_H
 whoreaches clean --plan access.toml
 ```
 
-A removal is called done only when a read of the plan, with a login that worked a moment before, saw the record first and then got the answer for a missing record, or an answer without it. Otherwise it is named as not known, and the record stays in the journal. When the API cannot remove them at all, accept that they stay once, with `whoreaches clean --plan access.toml --forget`, which names every marker again, and the next run is possible.
+Every removal is of a record in the journal of this run, made on the same address and with the same removal request, and just before it a read of the plan has to show that the record still carries our mark. With no mark or no read it is not sent, and the record is named. Cleaning up needs the same agreement. A removal is called done only when a read of the plan, with a login that worked a moment before, saw the record first and then got the answer for a missing record, or an answer without it. A record that the run saw deleted itself, by an operation, gets no second removal. Otherwise it is named as not known, and stays in the journal.
 
 A record whose answer never arrived has no id. `clean` names its marker, so that it can be found in the data.
 
@@ -291,6 +296,7 @@ whoreaches makes its own records with a marker in them, so it needs no ids and n
 | `--target URL` | Another address than the one in the plan |
 | `--openapi FILE` | Name the operations of the file that have no rule |
 | `--changes` | Also run the operations that write |
+| `--agreed FILE` | Compare the list of writes with the list in this file and send nothing else |
 | `--json` | One JSON document on standard output |
 | `--sarif FILE` | SARIF 2.1.0 in a file, readable by the owner only |
 | `--audit FILE` | Every request, in a file, readable by the owner only |
@@ -303,7 +309,7 @@ whoreaches makes its own records with a marker in them, so it needs no ids and n
 | `--role NAME` | A role of the API, as often as needed. `guest` is anonymous and every other role gets two users. Without it: guest, user and admin |
 | `--target URL` | The address to write in the plan. `http://127.0.0.1:8000` without it |
 
-`whoreaches clean` takes `--plan` and `--target`, like `run`, and `--forget`. `whoreaches agree` takes `--plan` and `--target`.
+`whoreaches clean` takes `--plan` and `--target`, like `run`, and `--forget`. `whoreaches agree` takes `--plan`, `--target` and `--file`.
 
 `--json` and the fields of the SARIF file are described in [docs/output.md](docs/output.md).
 

@@ -485,8 +485,6 @@ def made_address(path: str, seed_path: str, saved: set[str]) -> bool:
     """
     mine = path.split("?", 1)[0]
     base = seed_path.split("?", 1)[0].rstrip("/")
-    if "{" in base:
-        return any(name in saved or name in MARKS for name in names_in(mine))
     if not mine.startswith(f"{base}/"):
         return False
     first = mine[len(base) + 1 :].split("/", 1)[0]

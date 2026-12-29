@@ -43,6 +43,7 @@ BREAKS = (
     "patch-ignored",
     "patch-real",
     "list-clock",
+    "delete-twice-204",
     "notes-500",
     "no-team-for-staff",
 )
@@ -362,11 +363,17 @@ class Handler(BaseHTTPRequestHandler):
             ]
             self.reply(200, {"orders": [view(r) for r in rows]})
 
+    def missing(self, method: str) -> None:
+        if method == "DELETE" and "delete-twice-204" in self.shop.faults:
+            self.reply(204, b"")
+        else:
+            self.reply(404, {"error": "not found"})
+
     def note(self, method: str, row: Row | None, me: str | None, role: str | None) -> None:
         if me is None:
             self.reply(401, {"error": "sign in"})
         elif row is None:
-            self.reply(404, {"error": "not found"})
+            self.missing(method)
         elif self.broken(method):
             return
         elif method == "GET":

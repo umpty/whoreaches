@@ -59,7 +59,7 @@ class Program:
 
     def agree(self, args: tuple[str | Path, ...]) -> None:
         """Agrees to the writes of a plan the way a user does, before a run that makes records."""
-        if not args or args[0] != "run" or "--dry-run" in args:
+        if not args or args[0] not in {"run", "clean"} or {"--dry-run", "--forget"} & set(args):
             return
         pairs = [
             (str(item), str(args[number + 1]))

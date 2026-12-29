@@ -52,6 +52,7 @@ STRANGER: Final = User("nobody", "nobody", None, None, None)
 class Seen:
     status: int | None
     leaves: dict[str, int]
+    shown: dict[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,8 +240,13 @@ class Engine:
 
     def names_mine(self, path: str, seed: Seed | None) -> bool:
         base = seed.make.path.split("?", 1)[0].rstrip("/") if seed else ""
-        if not seed or "{" in base:
+        if not seed:
             return bool(set(path.split("/")) & self.mine)
+        if "{" in base:
+            try:
+                base = fill(base, {}, self.environment, escape=False)
+            except KeyError:
+                return False
         if not path.startswith(f"{base}/"):
             return False
         first = path[len(base) + 1 :].split("/", 1)[0]
@@ -264,7 +270,15 @@ class Engine:
     def make(self, seed: Seed, owner: User) -> Record | str:
         """A record of the owner with new markers, or the reason why there is none."""
         mark = marks.make(owner.name, seed.name)
-        record = Record(seed.name, owner.name, {}, mark, pending=True)
+        record = Record(
+            seed.name,
+            owner.name,
+            {},
+            mark,
+            pending=True,
+            target=self.client.target.text,
+            remove=seed.remove.text if seed.remove else "",
+        )
         self.mine.add(mark.token)
         self.finder.add(mark)
         self.journal.add(record)
@@ -338,13 +352,34 @@ class Engine:
         return reason
 
     def drop(self, record: Record) -> None:
-        """Removes a record that was made. It is called removed only when a read of the plan,
-        with a login that worked a moment before, saw the record first and then did not."""
+        """Removes a record that was made, and only when a read of the plan, a moment before,
+        shows that it still carries the mark of this run, on the system that it was made on.
+        It is called removed only when that read saw the record first and then did not."""
         seed = self.plan.seed(record.seed)
         label = f"{record.seed} of {record.owner}"
         if record.pending or seed.remove is None:
             return
-        before, via = (None, None) if record.gone else self.probe(record, None, "there")
+        marker = f"Its marker is {record.mark.token}"
+        elsewhere = self.made_elsewhere(record, seed)
+        if elsewhere:
+            self.result.left_behind.append(f"{label}: not removed, {elsewhere}. {marker}")
+            return
+        before, via = self.probe(record, None, "there")
+        if before == "gone" and (record.gone or record.key in self.visible):
+            self.result.already_gone.append(label)
+            self.journal.forget(record)
+            return
+        if before is None and record.gone:
+            self.journal.forget(record)
+            return
+        if before != "there":
+            why = (
+                "no read of the plan can show that it still carries our mark"
+                if before is None
+                else "a read of the plan does not show our mark on it, so it may not be ours"
+            )
+            self.result.left_behind.append(f"{label}: not removed, {why}. {marker}")
+            return
         user = self.plan.user(seed.remove_as or record.owner)
         try:
             answer = self.send(
@@ -367,6 +402,13 @@ class Engine:
             )
         else:
             self.settle_removal(record, label, status or 0, (before, via))
+
+    def made_elsewhere(self, record: Record, seed: Seed) -> str | None:
+        if record.target != self.client.target.text:
+            return "it was made at another address or system than this one"
+        if seed.remove is None or record.remove != seed.remove.text:
+            return "the plan removes it with another request than when it was made"
+        return None
 
     def settle_removal(
         self,
@@ -464,9 +506,10 @@ class Engine:
         return [op for op in self.plan.ops if op.watch and op.is_decided]
 
     def writes_planned(self) -> bool:
-        return self.settings.changes and any(
-            op.request.is_write and op.is_decided for op in self.plan.ops
-        )
+        if not self.settings.agreed:
+            return False
+        writes = any(op.request.is_write and op.is_decided for op in self.plan.ops)
+        return bool(self.plan.seeds) or (self.settings.changes and writes)
 
     def watching(self) -> dict[tuple[str, str], Seen] | None:
         """What every user can read of the data that exists, before the writing part."""
@@ -489,15 +532,16 @@ class Engine:
             self.volatile[key] = {"(answer)"}
             self.result.volatile.append(f"{text} as {name}: the answer changes by itself")
             return
-        paths = [
-            p
-            for p in dict.fromkeys([*one.leaves, *two.leaves])
-            if one.leaves.get(p) != two.leaves.get(p)
+        keys = [
+            k
+            for k in dict.fromkeys([*one.leaves, *two.leaves])
+            if one.leaves.get(k) != two.leaves.get(k)
         ]
-        if paths:
-            self.volatile[key] = set(paths)
+        if keys:
+            self.volatile[key] = set(keys)
+            places = dict.fromkeys(two.shown.get(k) or one.shown.get(k, "(body)") for k in keys)
             self.result.volatile += [
-                f"{text} as {name}: {path} changes by itself" for path in paths[:MOST_CHANGES]
+                f"{text} as {name}: {place} changes by itself" for place in places
             ]
 
     def nothing_watched(self) -> str | None:
@@ -515,71 +559,93 @@ class Engine:
 
     def seen(self, answer: Answer) -> Seen:
         if not answer.is_complete or answer.limited:
-            return Seen(None, {})
+            return Seen(None, {}, {})
         try:
             document: object = json.loads(answer.body)
         except ValueError, RecursionError:
-            return Seen(answer.status, {"(body)": hash(answer.body)})
-        leaves: dict[str, int] = {}
-        self.flatten(document, "", leaves)
-        return Seen(answer.status, leaves)
+            return Seen(answer.status, {"(body)": hash(answer.body)}, {"(body)": "(body)"})
+        found = Seen(answer.status, {}, {})
+        self.flatten(document, ("", ""), found)
+        return found
 
     def own(self, value: object) -> bool:
         text = json.dumps(value, ensure_ascii=True).encode()
         return bool(self.finder.scan([], text))
 
-    def flatten(self, value: object, path: str, leaves: dict[str, int]) -> None:
-        if isinstance(value, dict | list) and self.own(value) and path:
-            return
+    def deeper(self, value: object) -> bool:
+        """Whether a list inside holds a smaller object with a marker of this run."""
         if isinstance(value, dict):
-            for key, item in value.items():
-                name = key if SAFE_KEY.fullmatch(key) else "{key}"
-                self.flatten(item, f"{path}.{name}" if path else name, leaves)
+            return any(self.deeper(item) for item in value.values())
+        if isinstance(value, list):
+            return any(
+                (isinstance(item, dict | list) and self.own(item)) or self.deeper(item)
+                for item in value
+            )
+        return False
+
+    def flatten(self, value: object, where: tuple[str, str], found: Seen) -> None:
+        """Leaves by a key that holds the id of a record, never its place in a list. A record
+        of this run is left out as the smallest object that holds a marker, nothing above it."""
+        key, shown = where
+        if isinstance(value, dict):
+            for name, item in value.items():
+                label = name if SAFE_KEY.fullmatch(name) else "{key}"
+                self.flatten(item, (f"{key}.{name}", f"{shown}.{label}" if shown else label), found)
         elif isinstance(value, list):
-            index = 0
             for item in value:
-                if isinstance(item, dict | list) and self.own(item):
+                if isinstance(item, dict | list) and self.own(item) and not self.deeper(item):
                     continue
-                self.flatten(item, f"{path}[{index}]", leaves)
-                index += 1
+                identity = item.get("id") if isinstance(item, dict) else None
+                if isinstance(identity, str | int) and not isinstance(identity, bool):
+                    self.flatten(item, (f"{key}[id:{identity}]", f"{shown}[*]"), found)
+                else:
+                    found.leaves[f"{key}[h:{hash(json.dumps(item, sort_keys=True))}]"] = 0
+                    found.shown[f"{key}[h:{hash(json.dumps(item, sort_keys=True))}]"] = (
+                        f"{shown}[*]"
+                    )
         else:
-            leaves[path or "(body)"] = hash(json.dumps(value))
+            found.leaves[key or "(body)"] = hash(json.dumps(value))
+            found.shown[key or "(body)"] = shown or "(body)"
 
     def compare(self) -> None:
-        """Names every difference in what the users can read, outside the records of this run."""
+        """Names every difference in what the users can read, outside the records of this run.
+        All of them are counted, and what is not shown is told as a number."""
         first, self.first = self.first, None
         if first is None:
             return
+        entries: list[tuple[str, int]] = []
         for (text, name), before in first.items():
             op = next(one for one in self.plan.ops if one.text == text)
-            after = self.seen(
-                self.send(
-                    self.plan.user(name),
-                    op.request,
-                    self.values(self.plan.user(name), None),
-                    f"watch {text}",
-                )
-            )
+            user = self.plan.user(name)
+            after = self.seen(self.send(user, op.request, self.values(user, None), f"watch {text}"))
             quiet = self.volatile.get((text, name), set())
             if "(answer)" in quiet:
                 continue
             if before.status != after.status:
-                self.result.changed.append(
-                    f"{text} as {name}: the answer was {before.status} and is now {after.status}"
-                )
+                said = f"the answer was {before.status} and is now {after.status}"
+                entries.append((f"{text} as {name}: {said}", 1))
                 continue
-            for path in dict.fromkeys([*before.leaves, *after.leaves]):
-                if path not in quiet and before.leaves.get(path) != after.leaves.get(path):
-                    what = (
-                        "appeared"
-                        if path not in before.leaves
-                        else "disappeared"
-                        if path not in after.leaves
-                        else "changed"
-                    )
-                    self.result.changed.append(f"{text} as {name}: {path} {what}")
-                    if len(self.result.changed) >= MOST_CHANGES:
-                        return
+            counts: dict[str, int] = {}
+            for k in dict.fromkeys([*before.leaves, *after.leaves]):
+                if k in quiet or before.leaves.get(k) == after.leaves.get(k):
+                    continue
+                what = (
+                    "appeared"
+                    if k not in before.leaves
+                    else "disappeared"
+                    if k not in after.leaves
+                    else "changed"
+                )
+                place = (after.shown.get(k) or before.shown.get(k, "(body)")) + " " + what
+                counts[place] = counts.get(place, 0) + 1
+            entries += [
+                (f"{text} as {name}: {place}" + (f" ({n} times)" if n > 1 else ""), n)
+                for place, n in counts.items()
+            ]
+        self.result.changed += [line for line, _ in entries[:MOST_CHANGES]]
+        rest = sum(n for _, n in entries[MOST_CHANGES:])
+        if rest:
+            self.result.changed.append(f"and {rest} more differences")
 
     def owners_for(self, uses: str | None) -> list[User]:
         if uses is None:

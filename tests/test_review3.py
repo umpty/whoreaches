@@ -47,7 +47,7 @@ def test_a_run_with_changes_sends_nothing_until_the_list_is_agreed_to(tmp_path: 
         assert "PATCH" in methods(served)
     assert refused.returncode == report.WRONG_USAGE
     assert "agree --plan" in refused.stderr
-    assert "PATCH /notes/{id} as guest, ann, bob, root: touches only a record" in refused.stdout
+    assert "as guest, ann, bob, root: touches only a record" in refused.stdout
     assert agreed.returncode == 0
     assert done.returncode == report.CLEAN, done.stdout
 
@@ -85,8 +85,9 @@ def test_the_list_names_what_the_seeds_make_and_for_whom_first(tmp_path: Path) -
         "agree", "--plan", writes(tmp_path), "--target", "http://127.0.0.1:1"
     )
     lines = [line.strip() for line in done.stdout.splitlines()[1:]]
-    assert lines[0] == ("POST /orders as ann, bob: makes a record of this run (seed order)")
-    assert lines[1].startswith("DELETE /orders/{id} as its owner: removes a record of this run")
+    assert lines[0].startswith("POST /orders carrying ")
+    assert lines[0].endswith(" as ann, bob: makes a record of this run (seed order)")
+    assert lines[1].startswith("DELETE /orders/{id} as its owner: removes what the seed made")
 
 
 def test_what_a_watched_read_changes_by_itself_is_named_once_and_does_not_count(
@@ -125,8 +126,12 @@ def test_the_list_says_what_a_write_touches_and_the_dry_run_shows_the_same(tmp_p
         "run", "--plan", plan, "--dry-run", "--changes", "--target", "http://127.0.0.1:1"
     )
     lines = done.stdout.splitlines()
-    mine = next(line for line in lines if line.startswith("  PATCH /notes/{id} as guest"))
-    exists = next(line for line in lines if line.startswith("  PATCH /orders/4 as guest"))
+    mine = next(
+        line for line in lines if line.startswith("  PATCH /notes/{id} ") and " as guest" in line
+    )
+    exists = next(
+        line for line in lines if line.startswith("  PATCH /orders/4 ") and " as guest" in line
+    )
     assert mine.endswith("touches only a record of this run")
     assert "touches only" not in exists
     assert "can change something that exists (the test user on purpose)" in exists
@@ -216,7 +221,7 @@ def test_a_removal_is_not_known_when_no_read_of_the_plan_shows_the_record(
     with serving(set()) as served:
         summary, _ = harness.run(plan_of(tmp_path, seeded(), OPEN), served.port, journal=journal)
     assert report.exit_code(summary) == report.UNFINISHED
-    assert any("not known whether it is gone" in line for line in summary.result.left_behind)
+    assert any("no read of the plan can show" in line for line in summary.result.left_behind)
     assert len(journal.open) == 2
 
 
@@ -237,7 +242,7 @@ def test_clean_names_a_record_as_not_known_when_the_plan_has_no_read_for_it(
         cleaned = program.run("clean", "--plan", plan, "--target", target)
     assert first.returncode == report.UNFINISHED
     assert cleaned.returncode == report.UNFINISHED
-    assert "not known whether it is gone" in cleaned.stdout
+    assert "no read of the plan can show" in cleaned.stdout
 
 
 def test_what_the_plan_decided_stands_in_quiet_and_in_json(tmp_path: Path) -> None:
@@ -311,6 +316,6 @@ def test_an_answer_that_is_not_the_same_after_the_writing_part_is_named(tmp_path
     with serving(set()) as served:
         engine = engine_for(tmp_path, served.port)
         engine.plan = plans.load(writes(tmp_path), TODAY)
-        engine.first = {("GET /orders", "root"): Seen(500, {})}
+        engine.first = {("GET /orders", "root"): Seen(500, {}, {})}
         engine.compare()
     assert engine.result.changed == ["GET /orders as root: the answer was 500 and is now 200"]
