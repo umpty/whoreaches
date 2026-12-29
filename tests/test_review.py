@@ -93,7 +93,7 @@ READ = op("GET /orders/{id}", 'uses = "order"\n')
 
 def test_a_removal_that_is_answered_with_404_is_a_record_left_behind(tmp_path: Path) -> None:
     plan = plan_of(tmp_path, seeded(), READ)
-    plan.write_text(plan.read_text().replace("DELETE /orders/", "DELETE /order/"))
+    plan.write_text(plan.read_text().replace("DELETE /orders/{id}", "DELETE /orders/{id}/gone"))
     journal = Journal(tmp_path / "journal.json")
     with serving(set()) as served:
         summary, _ = harness.run(plan, served.port, journal=journal)
@@ -190,7 +190,7 @@ name = "feedback"
 request = "POST /feedback"
 json = { text = "{marker}" }
 save = { id = "id" }
-remove = "DELETE /orders/{id}"
+remove = "DELETE /feedback/{id}"
 as = ["bob"]
 """
     plan = plan_of(tmp_path, seeded(), feedback, READ)
@@ -277,7 +277,7 @@ def test_a_baseline_is_never_taken_from_an_answer_with_an_error_status(tmp_path:
     plan = plan_of(tmp_path, seeded(), READ, top="wait = 0\n")
     with serving({"error-with-data"}) as served:
         summary, _ = harness.run(plan, served.port)
-    assert report.exit_code(summary) == report.NOT_TESTED
+    assert report.exit_code(summary) == report.UNFINISHED
     assert any("did not see the marker" in why for why in report.reasons(summary))
 
 
@@ -364,8 +364,7 @@ def test_a_plan_from_a_description_says_what_is_missing_and_runs_when_filled() -
     }
     text = openapi.write(spec, ["guest", "user"], "http://127.0.0.1:8000")
     data = tomllib.loads(text)
-    post = next(o for o in data["op"] if o["request"] == "POST /orders")
-    assert post["uses"] == "decide"
+    assert "POST /orders" not in {o["request"] for o in data["op"]}
     assert {o["request"] for o in data["op"]} >= {"GET /orders/{id}", "DELETE /orders/{id}"}
     assert any("seed orders" in line for line in openapi.todo(data))
 
@@ -425,9 +424,9 @@ def test_fresh_records_of_a_write_are_removed_after_a_stop_halfway(tmp_path: Pat
     )
     plan = plan_of(tmp_path, seeded(), NOTE, op("GET /notes/{id}", 'uses = "note"\n'), patch)
     with serving(set()) as served:
-        process = program.start(
-            "run", "--plan", plan, "--target", f"http://127.0.0.1:{served.port}", "--changes"
-        )
+        target = f"http://127.0.0.1:{served.port}"
+        program.run("agree", "--plan", plan, "--target", target)
+        process = program.start("run", "--plan", plan, "--target", target, "--changes")
         wait_for(lambda: counts(served)["notes"] >= INITIAL["notes"] + 3)
         code, _, _ = kill(process)
         after = counts(served)

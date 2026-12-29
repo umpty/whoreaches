@@ -11,6 +11,7 @@ from urllib.parse import unquote
 
 from whoreaches import marks
 from whoreaches import plan as plans
+from whoreaches.about import About
 from whoreaches.clean import clean
 from whoreaches.errors import Interrupted, StopError
 from whoreaches.marks import Finder, Hit
@@ -38,7 +39,15 @@ POLL: Final = 0.5
 JSON_TYPE: Final = ("content-type", "application/json")
 FORM_TYPE: Final = ("content-type", "application/x-www-form-urlencoded")
 ALREADY_GONE: Final = 404
+SAFE_KEY: Final = re.compile(r"[A-Za-z_]{1,32}[0-9]{0,2}")
+MOST_CHANGES: Final = 20
 STRANGER: Final = User("nobody", "nobody", None, None, None)
+
+
+@dataclass(frozen=True, slots=True)
+class Seen:
+    status: int | None
+    leaves: dict[str, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,9 +87,15 @@ class Engine:
         self.answered_ok: dict[int, bool] = {}
         self.mine: set[str] = set()
         self.hopeless: set[int] = set()
+        self.first: dict[tuple[str, str], Seen] | None = None
+        self.unwatched: str | None = None
+        self.visible: set[int] = set()
+        self.changes: dict[int, marks.Mark] = {}
 
     def run(self) -> Result:
         writes = Writes(self)
+        self.first = self.watching()
+        self.unwatched = self.nothing_watched()
         self.plant()
         if self.plan.seeds and self.client.count and not self.client.answered:
             raise StopError(f"{self.client.target.text} did not answer")
@@ -107,6 +122,8 @@ class Engine:
         elif op.request.is_write and not self.settings.changes:
             self.skip(number, "it changes data, and --changes was not given")
         elif op.request.is_write:
+            if self.unwatched is not None:
+                self.every_role(number, self.unwatched)
             writes.run(number, op)
         else:
             self.read(number, op)
@@ -180,29 +197,43 @@ class Engine:
         values: Mapping[str, str],
         check: str,
         *,
-        existing: bool = False,
+        about: About | None = None,
     ) -> Answer:
         sent = self.build(request, user, values)
-        self.guard(sent, check, existing=existing)
+        self.guard(sent, check, about or About())
         answer = self.client.send(sent)
         shown = answer.status if answer.status is not None else (answer.fault or "no answer")
         if self.settings.audit is not None:
             self.settings.audit(f"{check} {user.name} {sent.method} {sent.path} {shown}")
         return answer
 
-    def guard(self, sent: Sent, check: str, *, existing: bool) -> None:
+    def guard(self, sent: Sent, check: str, about: About) -> None:
         """The last place before a request goes out. A request that changes or removes something
-        is only sent when its address names a record that this run made, whatever the plan said."""
-        if sent.method == "GET" or existing:
+        is only sent when its address, in the end, holds the id of a record that this run made
+        under the address of its seed, whatever the plan said."""
+        if sent.method == "GET" or about.existing:
             return
         if sent.method == "POST" and check.startswith("make "):
             return
-        path = sent.path.split("?", 1)[0]
-        if not {unquote(part) for part in path.split("/")} & self.mine:
-            raise StopError(
-                f"{sent.method} {clean(path)} is refused: its address names no record that "
-                "this run made, and a request that changes or removes only goes to those"
-            )
+        path = unquote(sent.path.split("?", 1)[0].removeprefix(self.client.target.prefix))
+        if self.names_mine(path, about.seed):
+            return
+        raise StopError(
+            f"{sent.method} {clean(path)} is refused: its address names no record that this "
+            "run made, and a request that changes or removes only goes to those"
+        )
+
+    def names_mine(self, path: str, seed: Seed | None) -> bool:
+        base = seed.make.path.split("?", 1)[0].rstrip("/") if seed else ""
+        if not seed or "{" in base:
+            return bool(set(path.split("/")) & self.mine)
+        if not path.startswith(f"{base}/"):
+            return False
+        first = path[len(base) + 1 :].split("/", 1)[0]
+        return any(
+            first == value or (first.startswith(value) and first[len(value)] in ".:")
+            for value in self.mine
+        )
 
     def plant(self) -> None:
         for seed in self.plan.seeds:
@@ -293,11 +324,13 @@ class Engine:
         return reason
 
     def drop(self, record: Record) -> None:
-        """Removes a record that was made, and looks again before it says that it is gone."""
+        """Removes a record that was made. It is called removed only when a read of the plan,
+        with a login that worked a moment before, saw the record first and then did not."""
         seed = self.plan.seed(record.seed)
         label = f"{record.seed} of {record.owner}"
         if record.pending or seed.remove is None:
             return
+        before, via = (None, None) if record.gone else self.probe(record, None, "there")
         user = self.plan.user(seed.remove_as or record.owner)
         try:
             answer = self.send(
@@ -305,6 +338,7 @@ class Engine:
                 seed.remove,
                 self.values(self.plan.user(record.owner), record),
                 f"remove {record.seed}",
+                about=About(seed=seed),
             )
         except StopError as error:
             self.result.left_behind.append(f"{label}: {error}")
@@ -318,50 +352,196 @@ class Engine:
                 f"{label}: removing it was answered with {answer.fault or status}"
             )
         else:
-            self.settle_removal(record, label, status or 0)
+            self.settle_removal(record, label, status or 0, (before, via))
 
-    def settle_removal(self, record: Record, label: str, status: int) -> None:
-        looked = self.look_again(record)
-        if looked == "gone" or (looked is None and succeeded(status)):
+    def settle_removal(
+        self,
+        record: Record,
+        label: str,
+        status: int,
+        first: tuple[str | None, tuple[str, str] | None],
+    ) -> None:
+        before, via = first
+        after = self.probe(record, via, "gone")[0] if via is not None else None
+        marker = f"Its marker is {record.mark.token}"
+        if before == "there" and after == "gone":
             self.journal.forget(record)
-        elif looked == "there":
+        elif after == "there":
             self.result.left_behind.append(
-                f"{label}: removing it was answered with {status}, and it is still there. "
-                f"Its marker is {record.mark.token}"
+                f"{label}: removing it was answered with {status}, and it is still there. {marker}"
             )
         else:
             self.result.left_behind.append(
-                f"{label}: removing it was answered with 404, which is a record that is gone "
-                "or an address that is wrong, and nothing in the plan looks again. "
-                f"Its marker is {record.mark.token}"
+                f"{label}: removing it was answered with {status}, and it is not known whether "
+                "it is gone, because no read of the plan saw the record before and not after "
+                f"with a login that worked. {marker}"
             )
 
-    def look_again(self, record: Record) -> str | None:
-        """Asks for the record once more, with a read of the plan. gone, there, or None."""
+    def probe(
+        self, record: Record, only: tuple[str, str] | None, want: str
+    ) -> tuple[str | None, tuple[str, str] | None]:
+        """What a read of the plan says about the record: there, gone, or nothing.
+
+        An answer that is not the wanted one is asked again until the wait of the read is over,
+        because a list may lag behind.
+        """
+        started = time.monotonic()
+        while True:
+            found, via, wait = self.probe_once(record, only)
+            if found == "there":
+                self.visible.add(record.key)
+            if found in {None, want} or via is None:
+                return found, via
+            if want == "there" and record.key in self.visible:
+                return found, via
+            if time.monotonic() - started >= wait:
+                return found, via
+            self.settings.sleep(POLL)
+
+    def reads_of(self, record: Record) -> list[tuple[Request, list[User], float, bool]]:
+        """The reads of the plan that can show a record: its reads, and the look of its writes."""
         owner = self.plan.user(record.owner)
-        for op in self.plan.ops:
-            if op.uses != record.seed or op.request.is_write or not op.is_decided:
+        found: list[tuple[Request, list[User], float, bool]] = []
+        for op in sorted(self.plan.ops, key=lambda one: one.uses is None):
+            if not op.is_decided or "{marker}" in op.request.path:
                 continue
-            readers = [u for u in self.plan.users if allowed(op.level(u.role), u, owner)]
-            if not readers or "{marker}" in op.request.path:
-                continue
-            ask = Ask(0, op, readers[0], owner, record)
-            try:
-                answer, hits = self.see(ask)
-            except StopError:
-                return None
-            if answer.status in {404, 410}:
-                return "gone"
-            if succeeded(answer.status) and any(h.mark is record.mark for h in hits):
-                return "there"
-            return None
-        return None
+            if op.request.is_write:
+                if op.look is not None and op.uses == record.seed:
+                    found.append((op.look, [owner], op.wait, True))
+            elif op.uses in {record.seed, None}:
+                readers = [u for u in self.plan.users if allowed(op.level(u.role), u, owner)]
+                found.append((op.request, readers, op.wait, op.uses is not None))
+        return found
+
+    def probe_once(
+        self, record: Record, only: tuple[str, str] | None
+    ) -> tuple[str | None, tuple[str, str] | None, float]:
+        values = self.values(self.plan.user(record.owner), record)
+        own = {record.mark, self.changes.get(record.key)}
+        missing_for: tuple[str, str, float] | None = None
+        for request, readers, wait, direct in self.reads_of(record):
+            for reader in readers:
+                via = (request.text, reader.name)
+                if only is not None and via != only:
+                    continue
+                answer = self.send(reader, request, values, f"read {request.text}")
+                if not answer.is_complete or answer.limited:
+                    continue
+                hits = self.finder.scan(answer.headers, answer.body)
+                if succeeded(answer.status) and any(hit.mark in own for hit in hits):
+                    return "there", via, wait
+                missing = answer.status in {404, 410}
+                if only is not None and (missing or succeeded(answer.status)):
+                    return "gone", via, wait
+                if direct and missing and not reader.is_anonymous and missing_for is None:
+                    missing_for = (*via, wait)
+        if missing_for is not None:
+            return "gone", (missing_for[0], missing_for[1]), missing_for[2]
+        return None, None, 0.0
 
     def clean_up(self) -> None:
         for record in [*self.fresh, *self.records.values()]:
             if self.journal.has(record):
                 self.drop(record)
         self.fresh.clear()
+        self.compare()
+
+    def watched_ops(self) -> list[Op]:
+        return [op for op in self.plan.ops if op.watch and op.is_decided]
+
+    def writes_planned(self) -> bool:
+        return self.settings.changes and any(
+            op.request.is_write and op.is_decided for op in self.plan.ops
+        )
+
+    def watching(self) -> dict[tuple[str, str], Seen] | None:
+        """What every user can read of the data that exists, before the writing part."""
+        if not self.writes_planned():
+            return None
+        found: dict[tuple[str, str], Seen] = {}
+        for op in self.watched_ops():
+            for user in self.plan.users:
+                answer = self.send(user, op.request, self.values(user, None), f"watch {op.text}")
+                found[(op.text, user.name)] = self.seen(answer)
+        return found
+
+    def nothing_watched(self) -> str | None:
+        """Why a write cannot be called fine: no read shows whether existing data changed."""
+        if not self.writes_planned():
+            return None
+        if not self.watched_ops():
+            return (
+                "nothing watches existing data (watch = true on a read), "
+                "so a change there would not be noticed"
+            )
+        if not any(one.status and succeeded(one.status) for one in (self.first or {}).values()):
+            return "no watched read was answered, so a change of existing data would not be seen"
+        return None
+
+    def seen(self, answer: Answer) -> Seen:
+        if not answer.is_complete or answer.limited:
+            return Seen(None, {})
+        try:
+            document: object = json.loads(answer.body)
+        except ValueError, RecursionError:
+            return Seen(answer.status, {"(body)": hash(answer.body)})
+        leaves: dict[str, int] = {}
+        self.flatten(document, "", leaves)
+        return Seen(answer.status, leaves)
+
+    def own(self, value: object) -> bool:
+        text = json.dumps(value, ensure_ascii=True).encode()
+        return bool(self.finder.scan([], text))
+
+    def flatten(self, value: object, path: str, leaves: dict[str, int]) -> None:
+        if isinstance(value, dict | list) and self.own(value) and path:
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                name = key if SAFE_KEY.fullmatch(key) else "{key}"
+                self.flatten(item, f"{path}.{name}" if path else name, leaves)
+        elif isinstance(value, list):
+            index = 0
+            for item in value:
+                if isinstance(item, dict | list) and self.own(item):
+                    continue
+                self.flatten(item, f"{path}[{index}]", leaves)
+                index += 1
+        else:
+            leaves[path or "(body)"] = hash(json.dumps(value))
+
+    def compare(self) -> None:
+        """Names every difference in what the users can read, outside the records of this run."""
+        first, self.first = self.first, None
+        if first is None:
+            return
+        for (text, name), before in first.items():
+            op = next(one for one in self.plan.ops if one.text == text)
+            after = self.seen(
+                self.send(
+                    self.plan.user(name),
+                    op.request,
+                    self.values(self.plan.user(name), None),
+                    f"watch {text}",
+                )
+            )
+            if before.status != after.status:
+                self.result.changed.append(
+                    f"{text} as {name}: the answer was {before.status} and is now {after.status}"
+                )
+                continue
+            for path in dict.fromkeys([*before.leaves, *after.leaves]):
+                if before.leaves.get(path) != after.leaves.get(path):
+                    what = (
+                        "appeared"
+                        if path not in before.leaves
+                        else "disappeared"
+                        if path not in after.leaves
+                        else "changed"
+                    )
+                    self.result.changed.append(f"{text} as {name}: {path} {what}")
+                    if len(self.result.changed) >= MOST_CHANGES:
+                        return
 
     def owners_for(self, uses: str | None) -> list[User]:
         if uses is None:
@@ -413,9 +593,9 @@ class Engine:
             answer = self.send(ask.reader, request, values | fake.values(), "echo")
             found = Finder([fake]).scan(answer.headers, answer.body) if answer.is_complete else []
             self.echoed[key] = {hit.normal for hit in found}
-            self.echo_text[key] = (
-                answer.body.decode("utf-8", "replace").casefold().count(fake.token)
-            )
+            control = answer.body.decode("utf-8", "replace").casefold()
+            self.echo_text[key] = control.count(fake.token)
+            self.echo_body[key] = control.replace(fake.token, "")
         return self.echoed[key]
 
     def see(self, ask: Ask) -> tuple[Answer, list[Hit]]:
@@ -446,6 +626,8 @@ class Engine:
                     if self.is_of(h, owner, record) and not self.is_echo(ask, h, echo, answer)
                 ]
                 if succeeded(answer.status) and seen:
+                    if record is not None:
+                        self.visible.add(record.key)
                     self.prove(ask)
                     return None
                 last = str(answer.fault or answer.status)

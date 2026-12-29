@@ -17,6 +17,7 @@
 | `findings` | The leaks that count |
 | `accepted` | The findings that are accepted until a day, with `reason` and `until` |
 | `public` | `operation`, `where` and `owner` of every marker that is public by plan |
+| `changed`, `may_have_changed_something_else` | Differences in watched reads outside the records of this run (path and kind, never a value), and writes that were answered while the record stayed as it was |
 | `open_by_plan`, `unmarked`, `kept`, `writes_on_existing_data` | Operations that every role may use, operations that the plan calls unmarked (with `reason`), records that the plan keeps, and writes that the plan means for existing data |
 | `not_tested` | One text for every reason that a cell could not be tested |
 | `without_rule` | Operations of the OpenAPI file that the plan does not mention |
@@ -24,7 +25,7 @@
 | `notes` | Accepted findings that ended or were not found |
 | `stopped` | Why the run could not go on, or null |
 
-A cell has `state` `ok`, `less`, `untested` or `leak`, the `reasons` that it was not tested, and `less`: what a role got that is less than the plan allows. `seen` is the widest kind of owner whose marker was found there: `own`, `team` or `all`.
+A cell has `state` `ok`, `less`, `untested`, `leak`, or `open` or `unmarked` where the plan decided the operation and it was not asked, the `reasons` that it was not tested, and `less`: what a role got that is less than the plan allows. `seen` is the widest kind of owner whose marker was found there: `own`, `team` or `all`.
 
 A finding has:
 

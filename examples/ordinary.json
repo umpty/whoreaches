@@ -1,0 +1,19 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "An ordinary shop", "version": "1" },
+  "security": [{ "bearer": [] }],
+  "paths": {
+    "/orders": {
+      "get": { "responses": { "200": { "description": "ok" } } },
+      "post": { "responses": { "201": { "description": "made" } } }
+    },
+    "/orders/{id}": {
+      "get": { "responses": { "200": { "description": "ok" } } },
+      "delete": { "responses": { "204": { "description": "removed" } } }
+    },
+    "/health": { "get": { "security": [], "responses": { "200": { "description": "ok" } } } },
+    "/products": { "get": { "security": [], "responses": { "200": { "description": "ok" } } } },
+    "/me": { "get": { "responses": { "200": { "description": "ok" } } } },
+    "/admin/stats": { "get": { "responses": { "200": { "description": "ok" } } } }
+  }
+}

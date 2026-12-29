@@ -131,6 +131,8 @@ class Result:
     open: list[int] = field(default_factory=list)
     unmarked: list[int] = field(default_factory=list)
     existing: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+    suspect: list[str] = field(default_factory=list)
     requests: int = 0
     unfinished: str | None = None
 
