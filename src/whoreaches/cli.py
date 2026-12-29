@@ -43,6 +43,7 @@ QUIET: Final = (
     "left behind",
     "stopped",
     "changed",
+    "changes by itself",
     "may have changed",
     "open to everybody",
     "unmarked",
@@ -311,10 +312,11 @@ def run_command(args: argparse.Namespace) -> int:
             f"When the API cannot remove them, accept that they stay with: {command} --forget"
         )
     journal = Journal(path)
+    agreed = agree.agreed(args.plan, target.text, lines)
     audit = Audit(args.audit, secrets, target.text) if args.audit else None
     client = connect(plan, target, addresses)
     engine = Engine(
-        plan, client, environment, journal, Settings(args.changes, today, time.sleep, audit)
+        plan, client, environment, journal, Settings(args.changes, today, time.sleep, audit, agreed)
     )
     try:
         signalled = execute(engine)
@@ -323,6 +325,11 @@ def run_command(args: argparse.Namespace) -> int:
             audit.close()
     result = engine.result
     kept, accepted, notes = split_accepted(result.findings, plan.accept, today())
+    if not agreed:
+        notes.append(
+            "nothing was made, because the writes are not agreed to. "
+            f"Agree with: {agree_command_line(args)}"
+        )
     missing = []
     if spec:
         missing = [

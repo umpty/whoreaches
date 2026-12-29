@@ -62,8 +62,11 @@ rules = { guest = "none", customer = "own" }
 
 ```sh
 export ANN_TOKEN=... BOB_TOKEN=...
+whoreaches agree --plan access.toml
 whoreaches run --plan access.toml
 ```
+
+`agree` shows every request that writes, here the records that the seed makes and removes for ann and bob, and agrees to exactly that list. Without it a run only reads, makes nothing, and names the operations that stay not tested because of it.
 
 ```
 whoreaches 0.1.0, http://127.0.0.1:8000, 2 operations, 3 users, 26 requests
@@ -122,9 +125,9 @@ An answer that repeats the question is no leak: every such operation is asked on
 
 Writing is held in three layers.
 
-Before: a run without agreement only reads, apart from the records that the seeds make and remove. Every other request that writes is listed by the program, with the method, the address, the users who send it, and what it is expected to touch: `touches only a record of this run` only when its address holds the id of a record that this run made, otherwise `can change something that exists`. `whoreaches agree --plan access.toml` shows that list and agrees to exactly it. `run --changes` sends nothing else, and refuses to start, with exit 2, while the list is not agreed to. A changed plan has a changed list and needs a new agreement. `--dry-run` shows the same list. Every request that changes or removes something is also checked just before it is sent: its address has to name a value that this run made under the address of its seed, such as `/orders/{id}`, `/orders/{id}.json` or `/orders/{id}:cancel`, and every other one is refused, however the plan was written. An operation that means to change what exists says why with `existing = "the reason"`, and the list and the report show it.
+Before: a run without agreement only reads, and makes nothing. The records that the seeds make and remove are first in the list, with the users they are made for, and every other request that writes is listed by the program, with the method, the address, the users who send it, and what it is expected to touch: `touches only a record of this run` only when its address holds the id of a record that this run made, otherwise `can change something that exists`. `whoreaches agree --plan access.toml` shows that list and agrees to exactly it. `run --changes` sends nothing else, and refuses to start, with exit 2, while the list is not agreed to. A changed plan has a changed list and needs a new agreement. `--dry-run` shows the same list. Every request that changes or removes something is also checked just before it is sent: its address has to name a value that this run made under the address of its seed, such as `/orders/{id}`, `/orders/{id}.json` or `/orders/{id}:cancel`, and every other one is refused, however the plan was written. An operation that means to change what exists says why with `existing = "the reason"`, and the list and the report show it.
 
-Around: with `--changes`, every read that says `watch = true` is read as every user before the first record is made, and again after the last one is removed. Every difference outside the records of this run is named, by path and never with a value, and the exit code is 5. A write cannot be called fine while no read is watched: it is not tested.
+Around: with `--changes`, every read that says `watch = true` is read as every user before the first record is made, and again after the last one is removed. What already differs between two reads before anything is written is named once as changing by itself and does not count afterwards. Every other difference outside the records of this run is named, by path and never with a value, and the exit code is 5. A write cannot be called fine while no read is watched: it is not tested.
 
 After each write: an answer 2xx to a user who may not write, while the record that was asked for stays as it was, means that something else may have been changed. No more of that operation is sent, it is named, it is not tested, and the exit code is 5.
 
@@ -227,7 +230,7 @@ A leak in the table is shown once for every user and operation, with all the own
 
 ### What it does to your data
 
-Use test users and a test system. A run makes records with the seeds, one for every user that the seed names, and removes them again with `remove`. Nothing else is written without `--changes` and an agreement to the list. With them, an operation that writes is tried on fresh records that the run made for it, one for every pair of users, and each is removed afterwards. The address of every request that writes names a record that this run made. No answer is printed or kept: of an answer only the values that `save` names go in the journal, and a report has paths, names of users, and the markers that the run made. In a path a key is shown when it is a plain word, letters and underscores with at most two digits at the end. Any other key is written as `{key}`, so that ids, addresses and tokens used as keys stay out.
+Use test users and a test system. With an agreement to the list, a run makes records with the seeds, one for every user that the seed names, and removes them again with `remove`. Without it nothing is written at all. Operations that write run only with `--changes` too, and then an operation that writes is tried on fresh records that the run made for it, one for every pair of users, and each is removed afterwards. The address of every request that writes names a record that this run made. No answer is printed or kept: of an answer only the values that `save` names go in the journal, and a report has paths, names of users, and the markers that the run made. In a path a key is shown when it is a plain word, letters and underscores with at most two digits at the end. Any other key is written as `{key}`, so that ids, addresses and tokens used as keys stay out.
 
 What is left over is named at the end of every run, also after an error or a signal, and a 404 on a removal is a record that is left unless the run saw it deleted itself.
 

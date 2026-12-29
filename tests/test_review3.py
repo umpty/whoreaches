@@ -40,7 +40,7 @@ def test_a_run_with_changes_sends_nothing_until_the_list_is_agreed_to(tmp_path: 
     program, plan = Program(tmp_path), writes(tmp_path)
     with serving(set()) as served:
         target = f"http://127.0.0.1:{served.port}"
-        refused = program.run("run", "--plan", plan, "--target", target, "--changes")
+        refused = program.run("run", "--plan", plan, "--target", target, "--changes", agreed=False)
         assert served.shop.log == []
         agreed = program.run("agree", "--plan", plan, "--target", target)
         done = program.run("run", "--plan", plan, "--target", target, "--changes")
@@ -60,19 +60,58 @@ def test_a_changed_list_needs_a_new_agreement(tmp_path: Path) -> None:
         plan.write_text(
             plan.read_text() + op("DELETE /notes/{id}", 'uses = "note"\nlook = "GET /notes/{id}"\n')
         )
-        refused = program.run("run", "--plan", plan, "--target", target, "--changes")
+        refused = program.run("run", "--plan", plan, "--target", target, "--changes", agreed=False)
         assert "PATCH" not in methods(served)
     assert refused.returncode == report.WRONG_USAGE
     assert "agree --plan" in refused.stderr
 
 
-def test_a_run_without_agreement_only_reads_apart_from_its_own_records(tmp_path: Path) -> None:
+def test_nothing_is_made_without_agreement_and_the_run_says_what_stays_untested(
+    tmp_path: Path,
+) -> None:
     program, plan = Program(tmp_path), writes(tmp_path)
     with serving(set()) as served:
         target = f"http://127.0.0.1:{served.port}"
-        program.run("run", "--plan", plan, "--target", target)
-        assert "PATCH" not in methods(served)
+        done = program.run("run", "--plan", plan, "--target", target, agreed=False)
+        assert [m for m in methods(served) if m != "GET"] == []
         assert served.shop.state()["notes"] == 1
+    assert done.returncode == report.NOT_TESTED
+    assert "not agreed to" in done.stdout
+    assert "agree --plan" in done.stdout
+
+
+def test_the_list_names_what_the_seeds_make_and_for_whom_first(tmp_path: Path) -> None:
+    done = Program(tmp_path).run(
+        "agree", "--plan", writes(tmp_path), "--target", "http://127.0.0.1:1"
+    )
+    lines = [line.strip() for line in done.stdout.splitlines()[1:]]
+    assert lines[0] == ("POST /orders as ann, bob: makes a record of this run (seed order)")
+    assert lines[1].startswith("DELETE /orders/{id} as its owner: removes a record of this run")
+
+
+def test_what_a_watched_read_changes_by_itself_is_named_once_and_does_not_count(
+    tmp_path: Path,
+) -> None:
+    with serving({"list-clock"}) as served:
+        summary, _ = harness.run(writes(tmp_path), served.port)
+    assert summary.result.changed == []
+    assert any("served changes by itself" in line for line in summary.result.volatile)
+    assert report.text(summary).count("changes by itself: GET /orders as ann") == 1
+    assert report.exit_code(summary) == report.CLEAN
+
+
+def test_a_real_change_is_still_named_next_to_one_that_happens_by_itself(tmp_path: Path) -> None:
+    with serving({"list-clock", "patch-real"}) as served:
+        summary, _ = harness.run(writes(tmp_path), served.port)
+    assert summary.result.changed
+    assert not any("served" in line for line in summary.result.changed)
+    assert report.exit_code(summary) == report.CHANGED
+
+
+def test_the_manual_shows_the_whole_way_in_its_first_example() -> None:
+    text = (ROOT / "README.md").read_text()
+    first = text.index("whoreaches agree --plan access.toml")
+    assert first < text.index("whoreaches run --plan access.toml")
 
 
 def test_the_list_says_what_a_write_touches_and_the_dry_run_shows_the_same(tmp_path: Path) -> None:

@@ -17,6 +17,7 @@
 | `findings` | The leaks that count |
 | `accepted` | The findings that are accepted until a day, with `reason` and `until` |
 | `public` | `operation`, `where` and `owner` of every marker that is public by plan |
+| `changes_by_itself` | Watched reads whose answer differs between two reads before anything is written (path and kind, never a value). They do not count afterwards |
 | `changed`, `may_have_changed_something_else` | Differences in watched reads outside the records of this run (path and kind, never a value), and writes that were answered while the record stayed as it was |
 | `open_by_plan`, `unmarked`, `kept`, `writes_on_existing_data` | Operations that every role may use, operations that the plan calls unmarked (with `reason`), records that the plan keeps, and writes that the plan means for existing data |
 | `not_tested` | One text for every reason that a cell could not be tested |

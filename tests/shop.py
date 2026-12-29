@@ -42,6 +42,7 @@ BREAKS = (
     "patch-500",
     "patch-ignored",
     "patch-real",
+    "list-clock",
     "notes-500",
     "no-team-for-staff",
 )
@@ -330,7 +331,8 @@ class Handler(BaseHTTPRequestHandler):
         everything = list(shop.rows["orders"].values())
         if "cursor" in shop.faults and everything:
             cursor = base64.urlsafe_b64encode(f"after:{mail(everything[-1])}".encode()).decode()
-        self.reply(200, {"orders": [view(r) for r in rows], "cursor": cursor})
+        clock = {"served": len(shop.log)} if "list-clock" in shop.faults else {}
+        self.reply(200, {"orders": [view(r) for r in rows], "cursor": cursor} | clock)
 
     def search(self, me: str | None, staff: bool, term: str) -> None:
         shop = self.shop

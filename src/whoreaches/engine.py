@@ -39,6 +39,10 @@ POLL: Final = 0.5
 JSON_TYPE: Final = ("content-type", "application/json")
 FORM_TYPE: Final = ("content-type", "application/x-www-form-urlencoded")
 ALREADY_GONE: Final = 404
+NOT_AGREED: Final = (
+    "nothing was made, because the writes are not agreed to, "
+    "and without records there is nothing to look for"
+)
 SAFE_KEY: Final = re.compile(r"[A-Za-z_]{1,32}[0-9]{0,2}")
 MOST_CHANGES: Final = 20
 STRANGER: Final = User("nobody", "nobody", None, None, None)
@@ -56,6 +60,7 @@ class Settings:
     today: Callable[[], datetime.date]
     sleep: Callable[[float], None] = time.sleep
     audit: Callable[[str], None] | None = None
+    agreed: bool = True
 
 
 class Engine:
@@ -90,14 +95,21 @@ class Engine:
         self.first: dict[tuple[str, str], Seen] | None = None
         self.unwatched: str | None = None
         self.visible: set[int] = set()
+        self.volatile: dict[tuple[str, str], set[str]] = {}
         self.changes: dict[int, marks.Mark] = {}
 
     def run(self) -> Result:
         writes = Writes(self)
         self.first = self.watching()
         self.unwatched = self.nothing_watched()
-        self.plant()
-        if self.plan.seeds and self.client.count and not self.client.answered:
+        if self.settings.agreed:
+            self.plant()
+        if (
+            self.plan.seeds
+            and self.settings.agreed
+            and self.client.count
+            and not self.client.answered
+        ):
             raise StopError(f"{self.client.target.text} did not answer")
         for number, op in enumerate(self.plan.ops):
             try:
@@ -119,6 +131,8 @@ class Engine:
         elif op.unmarked is not None:
             self.result.unmarked.append(number)
             self.every_role_ok(number)
+        elif not self.settings.agreed:
+            self.skip(number, NOT_AGREED)
         elif op.request.is_write and not self.settings.changes:
             self.skip(number, "it changes data, and --changes was not given")
         elif op.request.is_write:
@@ -461,9 +475,30 @@ class Engine:
         found: dict[tuple[str, str], Seen] = {}
         for op in self.watched_ops():
             for user in self.plan.users:
-                answer = self.send(user, op.request, self.values(user, None), f"watch {op.text}")
-                found[(op.text, user.name)] = self.seen(answer)
+                key = (op.text, user.name)
+                ask = (user, op.request, self.values(user, None), f"watch {op.text}")
+                earlier = self.seen(self.send(*ask))
+                found[key] = self.seen(self.send(*ask))
+                self.settle_volatile(key, earlier, found[key])
         return found
+
+    def settle_volatile(self, key: tuple[str, str], one: Seen, two: Seen) -> None:
+        """What differs between two reads before anything is written changes by itself."""
+        text, name = key
+        if one.status != two.status:
+            self.volatile[key] = {"(answer)"}
+            self.result.volatile.append(f"{text} as {name}: the answer changes by itself")
+            return
+        paths = [
+            p
+            for p in dict.fromkeys([*one.leaves, *two.leaves])
+            if one.leaves.get(p) != two.leaves.get(p)
+        ]
+        if paths:
+            self.volatile[key] = set(paths)
+            self.result.volatile += [
+                f"{text} as {name}: {path} changes by itself" for path in paths[:MOST_CHANGES]
+            ]
 
     def nothing_watched(self) -> str | None:
         """Why a write cannot be called fine: no read shows whether existing data changed."""
@@ -525,13 +560,16 @@ class Engine:
                     f"watch {text}",
                 )
             )
+            quiet = self.volatile.get((text, name), set())
+            if "(answer)" in quiet:
+                continue
             if before.status != after.status:
                 self.result.changed.append(
                     f"{text} as {name}: the answer was {before.status} and is now {after.status}"
                 )
                 continue
             for path in dict.fromkeys([*before.leaves, *after.leaves]):
-                if before.leaves.get(path) != after.leaves.get(path):
+                if path not in quiet and before.leaves.get(path) != after.leaves.get(path):
                     what = (
                         "appeared"
                         if path not in before.leaves
