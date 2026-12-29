@@ -23,6 +23,7 @@ class Operation:
     method: str
     path: str
     declared: str
+    answers: tuple[str, ...] = ()
 
     @property
     def text(self) -> str:
@@ -86,6 +87,11 @@ def unread(spec: object) -> list[str]:
     ]
 
 
+def answers_of(body: dict[str, object]) -> list[object]:
+    answers = body.get("responses")
+    return list(answers) if isinstance(answers, dict) else []
+
+
 def operations(spec: object) -> list[Operation]:
     if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
         raise UsageError("the file has no paths: it is not an OpenAPI file")
@@ -98,7 +104,14 @@ def operations(spec: object) -> list[Operation]:
         for method in HTTP_METHODS:
             body = item.get(method)
             if isinstance(body, dict):
-                found.append(Operation(method.upper(), path, declared(body.get("security", top))))
+                found.append(
+                    Operation(
+                        method.upper(),
+                        path,
+                        declared(body.get("security", top)),
+                        tuple(str(code) for code in answers_of(body)),
+                    )
+                )
     return sorted(found, key=lambda one: (one.path, HTTP_METHODS.index(one.method.lower())))
 
 
@@ -137,6 +150,8 @@ def write(spec: object, roles: list[str], target: str) -> str:
         if one.method == "POST" and not one.has_parameter:
             seeds.setdefault(seed_name(one.path), one.path)
     for name, path in seeds.items():
+        answers = next(one.answers for one in found if one.method == "POST" and one.path == path)
+        asks = [f"status = {quoted(DECIDE)}"] if "201" not in answers else []
         lines += [
             "[[seed]]",
             f"name = {quoted(name)}",
@@ -144,6 +159,7 @@ def write(spec: object, roles: list[str], target: str) -> str:
             f"json = {quoted(DECIDE)}",
             f'save = {{ id = "{DECIDE}" }}',
             f'remove = "{DECIDE}"',
+            *asks,
             "",
         ]
     rules = ", ".join(f"{quoted(role)} = {quoted(DECIDE)}" for role in roles)

@@ -82,6 +82,9 @@ def table(summary: Summary) -> list[str]:
     rows: list[list[str]] = [["", *roles]]
     for number, op in enumerate(plan.ops):
         row = [clean(op.text)]
+        if number in result.unmarked:
+            rows.append([*row, *["unmarked"] * len(roles)])
+            continue
         for role in roles:
             cell = result.cells.get((number, role), Cell("untested"))
             level = dict(op.rules)[role]
@@ -151,6 +154,10 @@ def counts(summary: Summary) -> str:
         parts.append(f"{untested} operation{'s' if untested != 1 else ''} not tested")
     if summary.accepted:
         parts.append(f"{len(summary.accepted)} accepted")
+    if summary.result.open:
+        parts.append(f"{len(summary.result.open)} open to everybody, by the plan")
+    if summary.result.unmarked:
+        parts.append(f"{len(summary.result.unmarked)} unmarked, by the plan")
     return ", ".join(parts)
 
 
@@ -175,6 +182,17 @@ def text(summary: Summary, *, verbose: bool = False) -> str:
             f"public: {clean(op)} {clean(where)} of {clean(owner)}"
             for op, where, owner in dict.fromkeys(result.public)
         ]
+    plan = summary.plan
+    lines += [f"open to everybody, by the plan: {clean(plan.ops[n].text)}" for n in result.open]
+    lines += [
+        f"unmarked, by the plan: {clean(plan.ops[n].text)} ({clean(plan.ops[n].unmarked or '')})"
+        for n in result.unmarked
+    ]
+    lines += [
+        f"writes on existing data, by the plan: {clean(line)}"
+        for line in dict.fromkeys(result.existing)
+    ]
+    lines += [f"kept, by the plan: {clean(line)}" for line in result.kept]
     lines += [f"less: {line}" for line in lessened(summary)]
     lines += [f"not tested: {why}" for why in reasons(summary)]
     lines += [f"left behind: {clean(text)}" for text in result.left_behind]
@@ -242,6 +260,12 @@ def document(summary: Summary) -> dict[str, object]:
             {"operation": op, "where": where, "owner": owner}
             for op, where, owner in dict.fromkeys(result.public)
         ],
+        "open_by_plan": [plan.ops[n].text for n in result.open],
+        "unmarked": [
+            {"operation": plan.ops[n].text, "reason": plan.ops[n].unmarked} for n in result.unmarked
+        ],
+        "kept": result.kept,
+        "writes_on_existing_data": list(dict.fromkeys(result.existing)),
         "not_tested": reasons(summary),
         "without_rule": summary.missing,
         "left_behind": result.left_behind,

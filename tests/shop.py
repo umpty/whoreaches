@@ -216,6 +216,8 @@ class Handler(BaseHTTPRequestHandler):
         row = self.shop.rows[kind].get(number)
         if row is None or ("delete-hidden" in self.shop.faults and role != "admin"):
             self.reply(404, {"error": "not found"})
+        elif "delete-200" in self.shop.faults:
+            self.reply(200, {"success": False})
         elif me is not None and (row["owner"] == me or role == "admin"):
             with self.shop.lock:
                 del self.shop.rows[kind][number]
@@ -321,7 +323,7 @@ class Handler(BaseHTTPRequestHandler):
             for r in shop.rows["orders"].values()
             if staff or "list-all" in shop.faults or r["owner"] == me or me is None
         ]
-        if me is None:
+        if me is None or (staff and "staff-page" in shop.faults):
             rows = rows[:3]
         cursor = ""
         everything = list(shop.rows["orders"].values())

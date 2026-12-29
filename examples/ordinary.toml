@@ -1,0 +1,54 @@
+target = "http://127.0.0.1:8000"
+
+[user.guest]
+role = "guest"
+anonymous = true
+
+[user.ann]
+role = "customer"
+header = "Authorization"
+value = "Bearer {env:ANN_TOKEN}"
+
+[user.bob]
+role = "customer"
+header = "Authorization"
+value = "Bearer {env:BOB_TOKEN}"
+
+[user.root]
+role = "admin"
+header = "Authorization"
+value = "Bearer {env:ROOT_TOKEN}"
+
+[[seed]]
+name = "order"
+request = "POST /orders"
+json = { items = [{ customer = { phone = "{phone}", mail = "{email}" } }], note = "{marker}" }
+save = { id = "id" }
+remove = "DELETE /orders/{id}"
+as = ["ann", "bob"]
+
+[[op]]
+request = "GET /orders/{id}"
+uses = "order"
+rules = { guest = "none", customer = "own", admin = "all" }
+
+[[op]]
+request = "GET /orders"
+rules = { guest = "none", customer = "own", admin = "all" }
+
+[[op]]
+request = "GET /health"
+rules = { guest = "all", customer = "all", admin = "all" }
+
+[[op]]
+request = "GET /products"
+rules = { guest = "all", customer = "all", admin = "all" }
+
+[[op]]
+request = "GET /me"
+unmarked = "only the name of the user who asks"
+rules = { guest = "none", customer = "own", admin = "own" }
+
+[[op]]
+request = "GET /admin/stats"
+rules = { guest = "none", customer = "none", admin = "all" }

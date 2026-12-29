@@ -21,19 +21,33 @@ UNAUTHORIZED: Final = 401
 REFUSED: Final = {UNAUTHORIZED, 403, 404}
 
 
-def has_content(answer: Answer, echo: set[str]) -> bool:
+def has_content(
+    answer: Answer, echo: set[str], control: str | None = None, tokens: list[str] | None = None
+) -> bool:
     """Whether an answer holds anything but nothing and the question coming back."""
     text = answer.body.decode("utf-8", errors="replace").strip()
     if text[:1] in {"{", "[", '"'}:
         try:
             document = json.loads(text)
         except ValueError, RecursionError:
-            return "body" not in echo
+            return plain_content(text, control, tokens)
         return any(
             not is_key and normal_path(place) not in echo and leaf.strip() not in {"", "0"}
             for place, leaf, is_key in walk(document)
         )
-    return bool(text) and "body" not in echo
+    return plain_content(text, control, tokens)
+
+
+def plain_content(text: str, control: str | None, tokens: list[str] | None) -> bool:
+    """Text is content unless it is the control answer once the markers are taken out."""
+    if not text:
+        return False
+    if control is None:
+        return True
+    plain = text.casefold()
+    for token in tokens or []:
+        plain = plain.replace(token, "")
+    return plain.strip() != control.strip()
 
 
 def succeeded(status: int | None) -> bool:
@@ -113,6 +127,10 @@ class Result:
     skipped: dict[int, str] = field(default_factory=dict)
     left_behind: list[str] = field(default_factory=list)
     already_gone: list[str] = field(default_factory=list)
+    kept: list[str] = field(default_factory=list)
+    open: list[int] = field(default_factory=list)
+    unmarked: list[int] = field(default_factory=list)
+    existing: list[str] = field(default_factory=list)
     requests: int = 0
     unfinished: str | None = None
 
