@@ -111,6 +111,7 @@ class Seed:
     remove_as: str | None
     owners: tuple[str, ...] | None
     status: tuple[int, ...] = (201,)
+    kept: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +125,8 @@ class Op:
     declared: str | None = None
     pending: bool = False
     makes_nothing: bool = False
+    existing: str | None = None
+    unmarked: str | None = None
 
     @property
     def text(self) -> str:
@@ -132,6 +135,10 @@ class Op:
     @property
     def is_decided(self) -> bool:
         return not self.pending
+
+    @property
+    def open_by_plan(self) -> bool:
+        return all(level == "all" for _, level in self.rules)
 
     def level(self, role: str) -> str:
         return dict(self.rules)[role]
@@ -435,17 +442,23 @@ def parse_seed(data: Table, taken: set[str], environment: set[str]) -> Seed:
     save = parse_saves(data.table("save"), label)
     saved = {key for key, _ in save}
     remove_text = data.text("remove")
+    kept = data.text("kept")
     if remove_text is None:
         raise UsageError(f"{label} has no remove, so what it makes could never be removed")
-    remove = Request(*pair(remove_text, f"{label}.remove", WRITES, base | saved, environment))
-    names_record(remove.path, saved, f"{label}.remove")
+    remove = None
+    if remove_text == "none":
+        if not kept or not kept.strip():
+            raise UsageError(f"{label} has remove = none, and needs kept, with the reason")
+    else:
+        remove = Request(*pair(remove_text, f"{label}.remove", WRITES, base | saved, environment))
+        names_record(remove.path, saved, f"{label}.remove")
     owners = owners_of(data.raw("as"), label)
     remove_as = data.text("remove_as")
     status = statuses(data.raw("status"), label)
     data.done()
     if make.method == "GET":
         raise UsageError(f"{label} has to make something, with POST, PUT or PATCH")
-    return Seed(name, make, save, remove, remove_as, owners, status)
+    return Seed(name, make, save, remove, remove_as, owners, status, kept)
 
 
 def statuses(value: object, label: str) -> tuple[int, ...]:
@@ -460,7 +473,7 @@ def statuses(value: object, label: str) -> tuple[int, ...]:
 
 def names_record(path: str, saved: set[str], label: str) -> None:
     """A request that changes or removes has to name a record that the run made itself."""
-    if not any(name in saved or name in MARKS for name in names_in(path)):
+    if not any(name in saved or name in MARKS for name in names_in(path.split("?", 1)[0])):
         raise UsageError(
             f"{label} names no record that the run made: its path holds no value that the "
             "seed saves, such as {id}"
@@ -545,8 +558,10 @@ def parse_op(data: Table, context: Context, line: int) -> Op:
     waits = data.number("wait", 0, 60, context.wait)
     declared = data.text("declared")
     makes_nothing = data.flag("makes_nothing")
+    existing = data.text("existing")
+    unmarked = data.text("unmarked")
     data.done()
-    if seed is not None and not pending:
+    if seed is not None and not pending and existing is None:
         saved = {key for key, _ in seed.save}
         if request.is_write:
             names_record(request.path, saved, name)
@@ -556,7 +571,19 @@ def parse_op(data: Table, context: Context, line: int) -> Op:
         raise UsageError(f"{name} writes, and has to say which seed it uses")
     if request.is_write and look is None and look_text != DECIDE:
         raise UsageError(f"{name} writes, and has to say how the owner looks at it afterwards")
-    return Op(request, uses, rules, look, waits, line, declared, pending, makes_nothing)
+    return Op(
+        request,
+        uses,
+        rules,
+        look,
+        waits,
+        line,
+        declared,
+        pending,
+        makes_nothing,
+        existing,
+        unmarked,
+    )
 
 
 def parse_public(data: Table) -> Public:

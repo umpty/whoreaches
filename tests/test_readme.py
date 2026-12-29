@@ -123,6 +123,9 @@ def test_names_every_key_and_option() -> None:
         "known",
         "status",
         "makes_nothing",
+        "existing",
+        "unmarked",
+        "kept",
     ):
         assert f"`{key}`" in README, key
     assert "[user.ann]" in README

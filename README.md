@@ -100,11 +100,11 @@ Every operation says per role what is allowed:
 | `all` | Everything. Nothing can leak |
 | `decide` | Not known yet. The operation is not tested, and the run exits 4 |
 
-`whoreaches init api.yaml --role guest --role user --role admin > access.toml` makes a plan from an OpenAPI file, JSON or YAML, with a rule on `decide` in every cell. It writes down what the file says about signing in under `declared`, and uses that nowhere. There is no option to fill in the rules from what the API does today: a fault would become the rule. `init` says on standard error, line by line, what is still to decide, and which paths of the file it could not read (a `$ref` to another file). The paths of `servers` go in the default `--target`. A `decide` in a user or a seed stops the run with exit 2, and in an operation it gives exit 4.
+`whoreaches init api.yaml --role guest --role user --role admin > access.toml` makes a plan from an OpenAPI file, JSON or YAML, with a rule on `decide` in every cell. It writes down what the file says about signing in under `declared`, and uses that nowhere. There is no option to fill in the rules from what the API does today: a fault would become the rule. `init` asks beforehand, with `status = "decide"` in a seed, when the description does not say 201 for a new record. It says on standard error, line by line, what is still to decide, and which paths of the file it could not read (a `$ref` to another file). The paths of `servers` go in the default `--target`. A `decide` in a user or a seed stops the run with exit 2, and in an operation it gives exit 4.
 
 `whoreaches run --openapi api.yaml` names every operation of the file that the plan does not mention.
 
-A seed makes the data that is searched. `{marker}`, `{phone}` and `{email}` are three forms of one marker, new for every user and every run, so that a field with a format can be searched in its own form. A phone number starts with `+990`, which is no country, and a mail address ends in `@whoreaches.invalid`. `save` keeps values of the answer for the paths and the removal, from a place in the JSON like `id`, `order.id` or `rows[0].id`. `as` limits the users who make one. `remove` is needed, and its path, like that of every request that changes or removes something, has to hold a value that the seed saved, such as `{id}`: a plan cannot name a record that the run did not make. A seed has to be answered with 201. When your API answers a new record with another status, say `status = 200` in the seed; any other 2xx is not taken for a new record, and it is named, not removed, because it may be one that was there.
+A seed makes the data that is searched. `{marker}`, `{phone}` and `{email}` are three forms of one marker, new for every user and every run, so that a field with a format can be searched in its own form. A phone number starts with `+990`, which is no country, and a mail address ends in `@whoreaches.invalid`. `save` keeps values of the answer for the paths and the removal, from a place in the JSON like `id`, `order.id` or `rows[0].id`. `as` limits the users who make one. `remove` is needed, and its path (before a `?`), like that of every request that changes or removes something, has to hold a value that the seed saved, such as `{id}`: a plan cannot name a record that the run did not make. Where the API has no way to remove, say `remove = "none"` and `kept = "the reason"`: what it makes is named under the table as kept, by the plan, and does not change the exit code. A seed has to be answered with 201. When your API answers a new record with another status, say `status = 200` in the seed; any other 2xx is not taken for a new record, and it is named, not removed, because it may be one that was there.
 
 An operation that has `uses` is asked once for the record of every owner, by every user. `{id}` and the other saved values are those of the owner. `{marker}` in the question is that of the owner too:
 
@@ -116,6 +116,8 @@ rules = { guest = "none", customer = "own" }
 ```
 
 An answer that repeats the question is no leak: every such operation is asked once with a marker that nobody has, and where that comes back, a marker is not counted.
+
+Every request that changes or removes something is checked once more just before it is sent: its address has to name a value that this run made, such as the id of a record, and every other one is refused, however the plan was written. An operation that means to change what exists says why with `existing = "the reason"`; `--dry-run` and the report then show it. The run cannot see a write that ignores its address and changes the account of the user who asks, as some APIs do, so give such a write its own test user.
 
 A `POST` operation that makes records of its own is named under left behind after it ran, because only seeds are removed. Say `makes_nothing = true` in it when it makes none.
 
@@ -138,6 +140,8 @@ field = "[].display"
 reason = "the name of the reviewer is shown under every review"
 request = "GET /reviews"
 ```
+
+Rules that need no marker are decided without one. An operation that every role may use (`all` for all) is not asked, and is told as open to everybody, by the plan. A role with rule `none` that is refused with 401 or 403 where a role that may was answered is decided. An operation whose answers hold none of the data of the seeds says `unmarked = "the reason"`, is not asked, and shows as `unmarked`. None of these makes the run not tested, and `examples/ordinary.toml` is a plan for an ordinary API that comes out at exit 0.
 
 An answer of 200 with content and without a marker, to a role that may get nothing there, decides nothing by itself: it may be the data of somebody else that the seeds did not make. The cell is not tested, unless the answer is empty or the plan says that it is known:
 
@@ -221,6 +225,8 @@ Every record is written down in a journal before the next step, in `$XDG_STATE_H
 whoreaches clean --plan access.toml
 ```
 
+A removal that is answered with 2xx or 404 is believed only when a read of the plan finds the record gone. When the API cannot remove them at all, accept that they stay once, with `whoreaches clean --plan access.toml --forget`, which names every marker again, and the next run is possible.
+
 A record whose answer never arrived has no id. `clean` names its marker, so that it can be found in the data.
 
 Tokens come from the environment and are never in the plan, in the options, in a report, in the journal or in the audit file. `--audit FILE` adds a line for every request, with the time, user, method and path, and never a body.
@@ -256,8 +262,8 @@ whoreaches makes its own records with a marker in them, so it needs no ids and n
 | `ca` | | A file with the certificate of your own authority. A Windows path goes between single quotes |
 | `agreement` | | See above |
 | `user.<name>` | | `role`, `team`, and `header` with `value`, or `anonymous` set to `true`. `value` has to take the secret from `{env:NAME}` and be at least 8 characters |
-| `seed` | | `name`, `request`, `json` or `body`, `headers`, `save`, `remove`, `as`, `remove_as`, `status` |
-| `op` | | `request`, `rules` (one for every role), `uses`, `json`, `body`, `headers`, `look`, `wait`, `declared`, `makes_nothing` |
+| `seed` | | `name`, `request`, `json` or `body`, `headers`, `save`, `remove`, `kept`, `as`, `remove_as`, `status` |
+| `op` | | `request`, `rules` (one for every role), `uses`, `json`, `body`, `headers`, `look`, `wait`, `declared`, `makes_nothing`, `existing`, `unmarked` |
 | `public` | | `field`, `reason`, `request` |
 | `known` | | `request`, `reason` |
 | `accept` | | `finding`, `reason`, `until` |
@@ -282,7 +288,7 @@ whoreaches makes its own records with a marker in them, so it needs no ids and n
 | `--role NAME` | A role of the API, as often as needed. `guest` is anonymous and every other role gets two users. Without it: guest, user and admin |
 | `--target URL` | The address to write in the plan. `http://127.0.0.1:8000` without it |
 
-`whoreaches clean` takes `--plan` and `--target`, like `run`.
+`whoreaches clean` takes `--plan` and `--target`, like `run`, and `--forget`.
 
 `--json` and the fields of the SARIF file are described in [docs/output.md](docs/output.md).
 

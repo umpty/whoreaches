@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import unquote
 
 from whoreaches import marks
 from whoreaches import plan as plans
@@ -72,6 +73,11 @@ class Engine:
         self.fresh: list[Record] = []
         self.echoed: dict[tuple[str, str, str], set[str]] = {}
         self.echo_text: dict[tuple[str, str, str], int] = {}
+        self.echo_body: dict[tuple[str, str, str], str] = {}
+        self.statuses: dict[tuple[int, str], set[int]] = {}
+        self.answered_ok: dict[int, bool] = {}
+        self.mine: set[str] = set()
+        self.hopeless: set[int] = set()
 
     def run(self) -> Result:
         writes = Writes(self)
@@ -92,6 +98,12 @@ class Engine:
     def one(self, writes: Writes, number: int, op: Op) -> None:
         if not op.is_decided:
             self.skip(number, "the plan still has to decide")
+        elif op.open_by_plan:
+            self.result.open.append(number)
+            self.every_role_ok(number)
+        elif op.unmarked is not None:
+            self.result.unmarked.append(number)
+            self.every_role_ok(number)
         elif op.request.is_write and not self.settings.changes:
             self.skip(number, "it changes data, and --changes was not given")
         elif op.request.is_write:
@@ -102,6 +114,10 @@ class Engine:
     def skip(self, number: int, reason: str) -> None:
         self.result.skipped[number] = reason
         self.every_role(number, reason)
+
+    def every_role_ok(self, number: int) -> None:
+        for role in self.plan.roles:
+            self.result.cell(number, role)
 
     def every_role(self, number: int, reason: str) -> None:
         for role in self.plan.roles:
@@ -157,13 +173,36 @@ class Engine:
             return {key: self.fill_json(item, values) for key, item in value.items()}
         return value
 
-    def send(self, user: User, request: Request, values: Mapping[str, str], check: str) -> Answer:
+    def send(
+        self,
+        user: User,
+        request: Request,
+        values: Mapping[str, str],
+        check: str,
+        *,
+        existing: bool = False,
+    ) -> Answer:
         sent = self.build(request, user, values)
+        self.guard(sent, check, existing=existing)
         answer = self.client.send(sent)
         shown = answer.status if answer.status is not None else (answer.fault or "no answer")
         if self.settings.audit is not None:
             self.settings.audit(f"{check} {user.name} {sent.method} {sent.path} {shown}")
         return answer
+
+    def guard(self, sent: Sent, check: str, *, existing: bool) -> None:
+        """The last place before a request goes out. A request that changes or removes something
+        is only sent when its address names a record that this run made, whatever the plan said."""
+        if sent.method == "GET" or existing:
+            return
+        if sent.method == "POST" and check.startswith("make "):
+            return
+        path = sent.path.split("?", 1)[0]
+        if not {unquote(part) for part in path.split("/")} & self.mine:
+            raise StopError(
+                f"{sent.method} {clean(path)} is refused: its address names no record that "
+                "this run made, and a request that changes or removes only goes to those"
+            )
 
     def plant(self) -> None:
         for seed in self.plan.seeds:
@@ -181,6 +220,7 @@ class Engine:
         """A record of the owner with new markers, or the reason why there is none."""
         mark = marks.make(owner.name, seed.name)
         record = Record(seed.name, owner.name, {}, mark, pending=True)
+        self.mine.add(mark.token)
         self.finder.add(mark)
         self.journal.add(record)
         answer = self.send(owner, seed.make, self.values(owner, record), f"make {seed.name}")
@@ -204,7 +244,14 @@ class Engine:
             document = None
         missing = [name for name, place in seed.save if self.keep(record, name, place, document)]
         record.pending = False
-        self.journal.write()
+        self.mine.update(record.saved.values())
+        if seed.remove is None:
+            self.journal.forget(record)
+            self.result.kept.append(
+                f"{seed.name} of {owner.name}: {seed.kept}. Its marker is {mark.token}"
+            )
+        else:
+            self.journal.write()
         if missing:
             return self.unusable(seed, owner, record, missing)
         return record
@@ -246,13 +293,10 @@ class Engine:
         return reason
 
     def drop(self, record: Record) -> None:
-        """Removes a record that was made, and tells what could not be removed."""
+        """Removes a record that was made, and looks again before it says that it is gone."""
         seed = self.plan.seed(record.seed)
         label = f"{record.seed} of {record.owner}"
-        if record.pending:
-            return
-        if seed.remove is None:
-            self.result.left_behind.append(f"{label}: the plan has no remove")
+        if record.pending or seed.remove is None:
             return
         user = self.plan.user(seed.remove_as or record.owner)
         try:
@@ -265,15 +309,53 @@ class Engine:
         except StopError as error:
             self.result.left_behind.append(f"{label}: {error}")
             return
-        gone = answer.status == ALREADY_GONE and record.gone
-        if gone:
+        status = answer.status
+        if record.gone and status == ALREADY_GONE:
             self.result.already_gone.append(label)
-        if succeeded(answer.status) or gone:
             self.journal.forget(record)
+        elif not (succeeded(status) or status == ALREADY_GONE):
+            self.result.left_behind.append(
+                f"{label}: removing it was answered with {answer.fault or status}"
+            )
+        else:
+            self.settle_removal(record, label, status or 0)
+
+    def settle_removal(self, record: Record, label: str, status: int) -> None:
+        looked = self.look_again(record)
+        if looked == "gone" or (looked is None and succeeded(status)):
+            self.journal.forget(record)
+        elif looked == "there":
+            self.result.left_behind.append(
+                f"{label}: removing it was answered with {status}, and it is still there. "
+                f"Its marker is {record.mark.token}"
+            )
         else:
             self.result.left_behind.append(
-                f"{label}: removing it was answered with {answer.fault or answer.status}"
+                f"{label}: removing it was answered with 404, which is a record that is gone "
+                "or an address that is wrong, and nothing in the plan looks again. "
+                f"Its marker is {record.mark.token}"
             )
+
+    def look_again(self, record: Record) -> str | None:
+        """Asks for the record once more, with a read of the plan. gone, there, or None."""
+        owner = self.plan.user(record.owner)
+        for op in self.plan.ops:
+            if op.uses != record.seed or op.request.is_write or not op.is_decided:
+                continue
+            readers = [u for u in self.plan.users if allowed(op.level(u.role), u, owner)]
+            if not readers or "{marker}" in op.request.path:
+                continue
+            ask = Ask(0, op, readers[0], owner, record)
+            try:
+                answer, hits = self.see(ask)
+            except StopError:
+                return None
+            if answer.status in {404, 410}:
+                return "gone"
+            if succeeded(answer.status) and any(h.mark is record.mark for h in hits):
+                return "there"
+            return None
+        return None
 
     def clean_up(self) -> None:
         for record in [*self.fresh, *self.records.values()]:
@@ -293,16 +375,20 @@ class Engine:
             if uses is None or seed == uses:
                 self.every_role(number, reason)
 
-    def prove(self, ask: Ask) -> None:
+    def prove(self, ask: Ask, request: Request | None = None) -> None:
         """A user is proved by data that a request without credentials does not get."""
         user = ask.reader
-        key = (user.name, ask.op.text)
+        request = request or ask.op.request
+        key = (user.name, request.text)
         if user.is_anonymous or user.name in self.proved or key in self.tried:
             return
         self.tried.add(key)
-        answer = self.send(STRANGER, ask.op.request, self.values(ask.owner, ask.record), "prove")
-        nothing = not self.finder.scan(answer.headers, answer.body)
-        if answer.is_complete and not answer.limited and nothing:
+        answer = self.send(STRANGER, request, self.values(ask.owner, ask.record), "prove")
+        if not answer.is_complete or answer.limited:
+            return
+        echo = self.echoes(ask) if request is ask.op.request else set()
+        found = self.finder.scan(answer.headers, answer.body)
+        if not [hit for hit in found if not self.is_echo(ask, hit, echo, answer)]:
             self.proved.add(user.name)
 
     def echoes(self, ask: Ask) -> set[str]:
@@ -366,7 +452,9 @@ class Engine:
             if time.monotonic() - started >= op.wait:
                 return (
                     f"{', '.join(user.name for user in readers)} did not see the marker of "
-                    f"{owner.name} ({last}), so a leak could not be seen"
+                    f"{owner.name} ({last}), so a leak could not be seen. When the answers of "
+                    f"this operation hold none of the data of the seed, say unmarked = "
+                    '"the reason" in it; otherwise it needs a read that shows the record'
                 )
             self.settings.sleep(POLL)
 
@@ -397,27 +485,53 @@ class Engine:
 
     def read_all(self, number: int, op: Op, owners: list[User]) -> None:
         failed = [text for owner in owners if (text := self.baseline(number, op, owner, None))]
+        if len(failed) == len(owners):
+            self.hopeless.add(number)
         for readers in (self.users(), self.users()[::-1]):
             for reader in readers:
                 self.judge(Ask(number, op, reader))
+        decided = self.refused_roles(number, op) if failed else set()
+        decided |= {role for role in self.plan.roles if op.level(role) == "all"}
         for text in failed:
-            self.every_role(number, text)
+            for role in self.plan.roles:
+                if role not in decided:
+                    self.result.cell(number, role).note("untested", text)
         self.nobody_saw(number, op)
+
+    def refused_roles(self, number: int, op: Op) -> set[str]:
+        """Roles that may get nothing, and were refused where a role that may was answered.
+
+        That needs no marker: a refusal is the answer, and the other role shows that the
+        address works. A 404 does not count, because it may be no address at all.
+        """
+        if not self.answered_ok.get(number):
+            return set()
+        return {
+            role
+            for role in self.plan.roles
+            if op.level(role) == "none"
+            and all(
+                self.statuses.get((number, user.name), {0}) <= {401, 403}
+                for user in self.plan.users
+                if user.role == role
+            )
+        }
 
     def nobody_saw(self, number: int, op: Op) -> None:
         """A role whose users made data and none of them saw any of it has not been tested."""
         for role in self.plan.roles:
             members = [user for user in self.plan.users if user.role == role]
-            owned = {user.name for user in self.owners_for(op.uses)}
-            could = [
-                user
-                for user in members
-                if user.name in owned and allowed(op.level(role), user, user)
-            ]
+            if op.level(role) == "all":
+                continue
+            could = [user for user in members if self.may_see_data(op, user)]
             if could and (number, role) not in self.saw:
                 self.result.cell(number, role).note(
                     "untested", f"{role}: no user of this role saw anything it may see here"
                 )
+
+    def may_see_data(self, op: Op, user: User) -> bool:
+        """Whether a marker exists that the plan lets this user see in this operation."""
+        return any(allowed(op.level(user.role), user, owner) for owner in self.owners_for(op.uses))
 
     def judge(self, ask: Ask) -> None:
         echo = self.echoes(ask)
@@ -429,6 +543,9 @@ class Engine:
         elif answer.limited:
             cell.note("untested", f"{name}: the server limited the rate")
         else:
+            self.statuses.setdefault((ask.number, name), set()).add(answer.status or 0)
+            if succeeded(answer.status) and ask.level != "none":
+                self.answered_ok[ask.number] = True
             self.judge_answer(ask, answer, hits, echo)
 
     def judge_answer(self, ask: Ask, answer: Answer, hits: list[Hit], echo: set[str]) -> None:
@@ -450,7 +567,7 @@ class Engine:
                 continue
             self.found(ask, holder, hit, status)
             leaked = True
-        if ask.reader.name in seen:
+        if any(allowed(ask.level, ask.reader, self.plan.user(name)) for name in seen):
             self.saw.add((ask.number, ask.reader.role))
         if not leaked:
             self.refusal(ask, status, seen, cell)
@@ -471,10 +588,12 @@ class Engine:
 
     def silent(self, ask: Ask, answer: Answer, seen: set[str], echo: set[str], cell: Cell) -> None:
         """Content that nobody may get, and no marker in it, decides nothing by itself."""
-        nothing = (not ask.should if ask.owner is not None else ask.level == "none") and succeeded(
-            answer.status
-        )
-        if seen or not nothing or self.is_known(ask.op) or not has_content(answer, echo):
+        may = ask.should if ask.owner is not None else self.may_see_data(ask.op, ask.reader)
+        key = (ask.op.text, ask.reader.name, ask.owner.name if ask.owner else "")
+        control = self.echo_body.get(key)
+        if seen or may or not succeeded(answer.status) or self.is_known(ask.op):
+            return
+        if not has_content(answer, echo, control, self.mark_tokens(ask)):
             return
         cell.note(
             "untested",
@@ -482,15 +601,20 @@ class Engine:
             "so it is not known what it holds",
         )
 
+    def mark_tokens(self, ask: Ask) -> list[str]:
+        return [ask.record.mark.token] if ask.record is not None else []
+
     def refusal(self, ask: Ask, status: int, seen: set[str], cell: Cell) -> None:
         name = ask.reader.name
-        own = ask.owner is None and self.expects_own(ask)
+        own = ask.owner is None and self.may_see_data(ask.op, ask.reader)
+        own = own and ask.number not in self.hopeless
+        got = any(allowed(ask.level, ask.reader, self.plan.user(holder)) for holder in seen)
         if status == UNAUTHORIZED and not ask.reader.is_anonymous:
             cell.note("untested", f"{name}: the credentials were refused (401)")
         elif status in REFUSED and (ask.should or own):
             cell.note("less", f"{name} is refused where the plan allows it")
-        elif succeeded(status) and own and name not in seen:
-            cell.note("less", f"{name} did not get its own data from the list")
+        elif succeeded(status) and own and not got:
+            cell.note("less", f"{name} got none of the data that it may see in the list")
         elif (
             succeeded(status)
             and ask.owner is not None
@@ -500,11 +624,6 @@ class Engine:
             cell.note("less", f"{name} gets an answer without the data of {ask.owner.name}")
         elif not (succeeded(status) or status in REFUSED):
             cell.note("untested", f"{name}: the answer was {status}, which decides nothing")
-
-    def expects_own(self, ask: Ask) -> bool:
-        """A list that the plan lets a user read has the data that the user made in it."""
-        owned = {user.name for user in self.owners_for(ask.op.uses)}
-        return ask.reader.name in owned and allowed(ask.level, ask.reader, ask.reader)
 
     def is_known(self, op: Op) -> bool:
         return any(item.request == op.text for item in self.plan.known)
@@ -596,6 +715,6 @@ class Engine:
                 if cell.state != "leak":
                     cell.note(
                         "untested",
-                        f"{user.name}: nothing showed that the credentials are accepted, because "
-                        "no record was made and no marker of the data was seen",
+                        f"{user.name}: nothing showed that the credentials are accepted: "
+                        "they never got data that a request without credentials does not get",
                     )

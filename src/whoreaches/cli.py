@@ -85,6 +85,9 @@ def build() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]
     )
     clean_up.add_argument("--plan", required=True, type=Path, help="the plan file")
     clean_up.add_argument("--target", help="the address, in place of the one in the plan")
+    clean_up.add_argument(
+        "--forget", action="store_true", help="accept that they stay, name them, and let go"
+    )
     init = commands.add_parser(
         "init",
         allow_abbrev=False,
@@ -189,19 +192,29 @@ def dry_run(plan: plans.Plan, target: plans.Target, *, changes: bool) -> str:
     total = 0
     for seed in plan.seeds:
         count = owners[seed.name]
-        removal = clean(seed.remove.text) if seed.remove else "no remove"
+        removal = clean(seed.remove.text) if seed.remove else f"stays: {clean(seed.kept or '')}"
         lines.append(f"{count} x {clean(seed.make.text)}, and {removal} for each")
-        total += 2 * count
+        total += (2 if seed.remove else 1) * count
+        looks = any(op.uses == seed.name and not op.request.is_write for op in plan.ops)
+        total += count if looks and seed.remove else 0
     anyone = max(owners.values(), default=0)
     for op in plan.ops:
         if not op.is_decided:
             lines.append(f"not tested: {clean(op.text)} still has to be decided")
+        elif op.open_by_plan or op.unmarked is not None:
+            lines.append(f"nothing sent: {clean(op.text)} is open or unmarked by the plan")
         elif op.request.is_write and not changes:
             lines.append(f"not tested: {clean(op.text)} writes, and --changes was not given")
         else:
             held = owners.get(op.uses or "", anyone)
             if op.request.is_write:
                 count = held * users * WRITE_REQUESTS
+                what = (
+                    f"existing data, by the plan: {clean(op.existing)}"
+                    if op.existing
+                    else "a fresh record that the run makes and removes"
+                )
+                lines.append(f"{clean(op.text)} changes {what}")
             else:
                 count = held * (1 + 2 * users) if op.uses else held + 2 * users
                 count += held * users if op.uses and uses_marker(op) else users * uses_marker(op)
@@ -226,10 +239,12 @@ def run_command(args: argparse.Namespace) -> int:
     addresses = allowed(target, plan.agreement, today())
     path = state_file(args.plan, target.text)
     if left_over(path) or path.exists():
+        command = f"{PROGRAM} clean --plan {shlex.quote(clean(str(args.plan)))}" + (
+            f" --target {shlex.quote(clean(args.target))}" if args.target else ""
+        )
         raise UsageError(
-            "records of an earlier run are left behind. Remove them with: "
-            f"{PROGRAM} clean --plan {shlex.quote(clean(str(args.plan)))}"
-            + (f" --target {shlex.quote(clean(args.target))}" if args.target else "")
+            f"records of an earlier run are left behind. Remove them with: {command}. "
+            f"When the API cannot remove them, accept that they stay with: {command} --forget"
         )
     journal = Journal(path)
     audit = Audit(args.audit, secrets, target.text) if args.audit else None
@@ -366,9 +381,12 @@ def clean_command(args: argparse.Namespace) -> int:
         plan, connect(plan, target, addresses), environment, journal, Settings(False, today)
     )
     for record in records:
-        record.gone = True
         journal.open[record.key] = record
+        engine.mine.update([*record.saved.values(), record.mark.token])
+        engine.finder.add(record.mark)
     journal.next = max(journal.open) + 1
+    if args.forget:
+        return forget(journal, secrets)
     known = ({seed.name for seed in plan.seeds}, {user.name for user in plan.users})
     removed, told = 0, []
     for record in list(journal.open.values()):
@@ -382,14 +400,23 @@ def clean_command(args: argparse.Namespace) -> int:
             engine.drop(record)
             removed += not journal.has(record)
     told += engine.result.left_behind
-    for label in engine.result.already_gone:
-        sys.stdout.write(
-            f"{secrets.show(label)}: it was gone already (404), so it is counted as removed\n"
-        )
     for line in told:
         sys.stdout.write(secrets.show(f"left behind: {line}") + "\n")
     sys.stdout.write(f"{removed} removed, {len(told)} left\n")
     return report.UNFINISHED if told else report.CLEAN
+
+
+def forget(journal: Journal, secrets: Secrets) -> int:
+    """Names every record that is left once more, and then lets the journal go of it."""
+    for record in list(journal.open.values()):
+        label = f"{clean(record.seed)} of {clean(record.owner)}"
+        sys.stdout.write(
+            secrets.show(f"accepted as left behind: {label}. Its marker is {record.mark.token}")
+            + "\n"
+        )
+        journal.forget(record)
+    sys.stdout.write("they stay on the server, and the next run is possible\n")
+    return report.CLEAN
 
 
 def init_command(args: argparse.Namespace) -> int:

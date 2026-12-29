@@ -156,6 +156,10 @@ def test_json_has_the_documented_fields(program: Program) -> None:
         "public",
         "not_tested",
         "without_rule",
+        "open_by_plan",
+        "unmarked",
+        "kept",
+        "writes_on_existing_data",
         "left_behind",
         "notes",
         "stopped",
@@ -217,7 +221,7 @@ def test_a_dry_run_sends_nothing_and_names_what_would_be_written(program: Progra
     assert "nothing was sent" in done.stdout
     assert "2 x POST /orders, and DELETE /orders/{id} for each" in done.stdout
     assert "GET /orders/{id} as each of 3 users, twice: 14 requests" in done.stdout
-    assert "about 20 requests, so about 4 seconds at the pace" in done.stdout
+    assert "about 22 requests, so about 4 seconds at the pace" in done.stdout
 
 
 def test_a_target_that_is_not_this_machine_is_refused_before_any_request(program: Program) -> None:

@@ -90,6 +90,10 @@ class Writes:
         while True:
             status, hits, _ = self.look_at(trial)
             if succeeded(status) and any(hit.mark is trial.record.mark for hit in hits):
+                self.engine.prove(
+                    Ask(trial.ask.number, trial.ask.op, trial.owner, trial.owner, trial.record),
+                    trial.look,
+                )
                 return None
             if time.monotonic() - started >= trial.ask.op.wait:
                 return (
@@ -98,21 +102,29 @@ class Writes:
                 )
             self.engine.settings.sleep(POLL)
 
+    def made_something(self, ask: Ask, status: int) -> None:
+        if succeeded(status) and ask.op.request.method == "POST" and not ask.op.makes_nothing:
+            self.engine.result.left_behind.append(
+                f"{ask.op.text} as {ask.reader.name}: it answered {status}, so it made something "
+                "that is not removed. Say makes_nothing = true in the operation when it did not"
+            )
+
     def settle(self, trial: Trial) -> str:
         engine, ask, owner = self.engine, trial.ask, trial.owner
         cell = engine.result.cell(ask.number, ask.reader.role)
         if (wait := self.waited(trial)) is not None:
             return wait
         values = engine.values(owner, trial.record) | {"change": trial.change.token}
-        answer = engine.send(ask.reader, ask.op.request, values, f"write {ask.op.text}")
+        existing = ask.op.existing is not None
+        if existing:
+            engine.result.existing.append(f"{ask.op.text}: {ask.op.existing}")
+        answer = engine.send(
+            ask.reader, ask.op.request, values, f"write {ask.op.text}", existing=existing
+        )
         if not answer.is_complete or answer.limited:
             return f"{ask.reader.name}: {answer.fault or 'the server limited the rate'}"
         status = answer.status or 0
-        if succeeded(status) and ask.op.request.method == "POST" and not ask.op.makes_nothing:
-            engine.result.left_behind.append(
-                f"{ask.op.text} as {ask.reader.name}: it answered {status}, so it made something "
-                "that is not removed. Say makes_nothing = true in the operation when it did not"
-            )
+        self.made_something(ask, status)
         for hit in engine.finder.scan(answer.headers, answer.body):
             holder = engine.plan.user(hit.mark.owner)
             if hit.mark is trial.change or allowed(ask.level, ask.reader, holder):
