@@ -260,7 +260,10 @@ def test_a_write_that_changes_nothing_is_told_and_proves_nothing() -> None:
 def test_a_record_that_the_owner_cannot_look_at_is_not_tested(tmp_path: Path) -> None:
     plan = tmp_path / "plan.toml"
     plan.write_text("wait = 0\n" + EXAMPLE.read_text())
-    summary = run_with("notes-500", plan)
+    with serving({"notes-500"}) as served:
+        summary, _ = harness.run(plan, served.port)
+        assert counts(served)["notes"] > INITIAL["notes"]
+    assert any("not removed" in line for line in summary.result.left_behind)
     for operation in ("GET /notes/{id}", "PATCH /notes/{id}", "DELETE /notes/{id}"):
         assert states(summary, operation)["customer"] == {"untested"}, operation
     reasons = " ".join(report.reasons(summary))

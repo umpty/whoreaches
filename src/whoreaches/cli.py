@@ -52,7 +52,7 @@ QUIET: Final = (
 )
 EXAMPLE: Final = "example: %(prog)s run --plan access.toml"
 SHORTEST_TOKEN: Final = 8
-WRITE_REQUESTS: Final = 6
+WRITE_REQUESTS: Final = 8
 
 
 class Parser(argparse.ArgumentParser):
@@ -83,12 +83,17 @@ def build() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]
     run.add_argument("--target", help="the address, in place of the one in the plan")
     run.add_argument("--openapi", type=Path, help="an OpenAPI file: operations without a rule")
     run.add_argument("--changes", action="store_true", help="also run the operations that write")
+    run.add_argument(
+        "--agreed", type=Path, help="a file of the agreed list, which the run only compares with"
+    )
     run.add_argument("--json", action="store_true", help="a JSON document on standard output")
     run.add_argument("--sarif", type=Path, help="write SARIF 2.1.0 to this file")
     run.add_argument("--audit", type=Path, help="append every request to this file")
     run.add_argument("--dry-run", action="store_true", help="show what would be sent")
     run.add_argument(
-        "--quiet", action="store_true", help="leaks and what is not tested, on standard error only"
+        "--quiet",
+        action="store_true",
+        help="leaks, what is not tested, what is decided by the plan, what changed; standard error",
     )
     run.add_argument("--verbose", action="store_true", help="also name what is public by plan")
     agreeing = commands.add_parser(
@@ -99,6 +104,9 @@ def build() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]
     )
     agreeing.add_argument("--plan", required=True, type=Path, help="the plan file")
     agreeing.add_argument("--target", help="the address, in place of the one in the plan")
+    agreeing.add_argument(
+        "--file", type=Path, help="also write the list to this file, to keep in the repository"
+    )
     clean_up = commands.add_parser(
         "clean",
         allow_abbrev=False,
@@ -245,7 +253,7 @@ def dry_run(plan: plans.Plan, target: plans.Target, *, changes: bool) -> str:
             lines.append(f"{clean(op.text)} as each of {users} users, twice: {count} requests")
             total += count
     watches = sum(1 for op in plan.ops if op.watch and op.is_decided)
-    total += 2 * watches * users if changes else 0
+    total += 2 * watches * users if (changes or plan.seeds) else 0
     total += len(signed_in) if any(not op.request.is_write for op in plan.ops) else 0
     seconds = total / plan.limits.rate
     lines += ["", f"about {total} requests, so about {seconds:.0f} seconds at the pace"]
@@ -266,12 +274,30 @@ def agree_command_line(args: argparse.Namespace) -> str:
     )
 
 
+def is_agreed(args: argparse.Namespace, plan: plans.Plan, target: str) -> bool:
+    """With a file of the agreed list the run only compares, and says what differs."""
+    file = getattr(args, "agreed", None)
+    if file is None:
+        return agree.agreed(args.plan, target, plan)
+    differ = agree.same_as_file(file, plan)
+    if differ:
+        sys.stdout.write("\n".join(shown_lines(differ)) + "\n")
+        raise UsageError(f"the writes are not the ones in {clean(str(file))}")
+    return True
+
+
+def shown_lines(lines: list[str]) -> list[str]:
+    return [clean(line) for line in lines]
+
+
 def agree_command(args: argparse.Namespace) -> int:
     plan = plans.load(args.plan, today())
     target = choose_target(plan, args.target)
     lines = agree.writes_list(plan)
     sys.stdout.write(agree_text(lines, target.text))
-    agree.agree(args.plan, target.text, lines)
+    agree.agree(args.plan, target.text, plan)
+    if args.file is not None:
+        agree.write_file(args.file, plan)
     sys.stdout.write(f"agreed to these {len(lines)} writes. run --changes sends exactly them\n")
     return report.CLEAN
 
@@ -292,10 +318,11 @@ def run_command(args: argparse.Namespace) -> int:
     if args.dry_run:
         sys.stdout.write(shown(dry_run(plan, target, changes=args.changes), secrets))
         sys.stdout.write(shown(agree_text(lines, target.text), secrets))
-        said = "agreed" if agree.agreed(args.plan, target.text, lines) else "not agreed yet"
+        said = "agreed" if is_agreed(args, plan, target.text) else "not agreed yet"
         sys.stdout.write(f"{said}: {agree_command_line(args)}\n")
         return report.CLEAN
-    if args.changes and not agree.agreed(args.plan, target.text, lines):
+    agreed = is_agreed(args, plan, target.text)
+    if args.changes and not agreed:
         sys.stdout.write(shown(agree_text(lines, target.text), secrets))
         raise UsageError(
             f"--changes sends only what was agreed to, and this list is not agreed to. "
@@ -312,7 +339,6 @@ def run_command(args: argparse.Namespace) -> int:
             f"When the API cannot remove them, accept that they stay with: {command} --forget"
         )
     journal = Journal(path)
-    agreed = agree.agreed(args.plan, target.text, lines)
     audit = Audit(args.audit, secrets, target.text) if args.audit else None
     client = connect(plan, target, addresses)
     engine = Engine(
@@ -330,6 +356,8 @@ def run_command(args: argparse.Namespace) -> int:
             "nothing was made, because the writes are not agreed to. "
             f"Agree with: {agree_command_line(args)}"
         )
+    if engine.unwatched is not None:
+        notes.append(engine.unwatched)
     missing = []
     if spec:
         missing = [
@@ -446,6 +474,11 @@ def clean_command(args: argparse.Namespace) -> int:
         sys.stdout.write("nothing is left behind\n")
         path.unlink(missing_ok=True)
         return report.CLEAN
+    if not args.forget and not agree.agreed(args.plan, target.text, plan):
+        raise UsageError(
+            "removing sends requests that write, and this list is not agreed to. "
+            f"Agree with: {agree_command_line(args)}"
+        )
     addresses = allowed(target, plan.agreement, today())
     journal = Journal(path)
     engine = Engine(

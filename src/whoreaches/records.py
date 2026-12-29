@@ -23,6 +23,8 @@ class Record:
     key: int = field(default=0)
     pending: bool = False
     gone: bool = False
+    target: str = ""
+    remove: str = ""
 
     def entry(self) -> dict[str, object]:
         return {
@@ -33,6 +35,8 @@ class Record:
             "token": self.mark.token,
             "digits": self.mark.digits,
             "pending": self.pending,
+            "target": self.target,
+            "remove": self.remove,
         }
 
 
@@ -120,6 +124,8 @@ def left_over(path: Path) -> list[Record]:
                     mark,
                     int(entry["key"]),
                     bool(entry["pending"]),
+                    target=str(entry.get("target", "")),
+                    remove=str(entry.get("remove", "")),
                 )
             )
     except KeyError, TypeError, ValueError, AttributeError:
