@@ -16,7 +16,8 @@ def writes_list(plan: Plan) -> list[str]:
     users = ", ".join(clean(user.name) for user in plan.users)
     lines: list[str] = []
     for seed in plan.seeds:
-        owners = ", ".join(clean(name) for name in seed.owners) if seed.owners else "each user"
+        names = seed.owners or tuple(u.name for u in plan.users if not u.is_anonymous)
+        owners = ", ".join(clean(name) for name in names)
         lines.append(
             f"{clean(seed.make.text)} as {owners}: makes a record of this run "
             f"(seed {clean(seed.name)})"

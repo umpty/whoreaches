@@ -105,7 +105,7 @@ Out of scope: a port on this machine that is forwarded to another one, a server 
 - The 15 faults of the shop are found, each alone, and the repaired shop has no finding, with every cell tested.
 - A wrong token, a 404 for everything, a rate limit, a redirect and a server that does not answer are never "fine".
 - After a full run, when stopped halfway and after `kill -9` and `clean`, the shop holds the records that it held before, and no value of them is in any output.
-- Counted at the server: never more than 5 requests a second, and nothing but GET without `--changes` and an agreement to the list of writes, except the seeds and their removal.
+- Counted at the server: never more than 5 requests a second, and nothing but GET without `--changes` and an agreement to the list of writes, and nothing at all without an agreement.
 - A host that is not this machine is refused without a valid agreement, and no redirect is followed.
 - Marked tokens show up in no output.
 - Every option, exit code, key and JSON field is documented and tested.

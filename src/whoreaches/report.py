@@ -200,6 +200,7 @@ def text(summary: Summary, *, verbose: bool = False) -> str:
         for line in dict.fromkeys(result.existing)
     ]
     lines += [f"kept, by the plan: {clean(line)}" for line in result.kept]
+    lines += [f"changes by itself: {clean(line)}" for line in dict.fromkeys(result.volatile)]
     lines += [f"changed: {clean(line)}" for line in result.changed]
     lines += [f"may have changed something else: {clean(line)}" for line in result.suspect]
     lines += [f"less: {line}" for line in lessened(summary)]
@@ -283,6 +284,7 @@ def document(summary: Summary) -> dict[str, object]:
         ],
         "kept": result.kept,
         "changed": [clean(line) for line in result.changed],
+        "changes_by_itself": [clean(line) for line in result.volatile],
         "may_have_changed_something_else": [clean(line) for line in result.suspect],
         "writes_on_existing_data": list(dict.fromkeys(result.existing)),
         "not_tested": reasons(summary),

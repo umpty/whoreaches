@@ -161,6 +161,7 @@ def test_json_has_the_documented_fields(program: Program) -> None:
         "kept",
         "writes_on_existing_data",
         "changed",
+        "changes_by_itself",
         "may_have_changed_something_else",
         "left_behind",
         "notes",

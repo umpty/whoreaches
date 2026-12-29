@@ -57,9 +57,32 @@ class Program:
         state = self.directory / "state"
         return {**os.environ, **ENVIRONMENT, "XDG_STATE_HOME": str(state), **more}
 
+    def agree(self, args: tuple[str | Path, ...]) -> None:
+        """Agrees to the writes of a plan the way a user does, before a run that makes records."""
+        if not args or args[0] != "run" or "--dry-run" in args:
+            return
+        pairs = [
+            (str(item), str(args[number + 1]))
+            for number, item in enumerate(args[:-1])
+            if item in {"--plan", "--target"}
+        ]
+        subprocess.run(
+            [SCRIPT, "agree", *[x for pair in pairs for x in pair]],
+            check=False,
+            capture_output=True,
+            cwd=self.directory,
+            env=self.environment(),
+            timeout=60,
+        )
+
     def run(
-        self, *args: str | Path, environment: dict[str, str] | None = None
+        self,
+        *args: str | Path,
+        environment: dict[str, str] | None = None,
+        agreed: bool = True,
     ) -> subprocess.CompletedProcess[str]:
+        if agreed:
+            self.agree(args)
         return subprocess.run(
             [SCRIPT, *args],
             check=False,
@@ -72,6 +95,7 @@ class Program:
         )
 
     def start(self, *args: str | Path) -> subprocess.Popen[str]:
+        self.agree(args)
         return subprocess.Popen(
             [SCRIPT, *args],
             stdin=subprocess.DEVNULL,
