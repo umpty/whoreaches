@@ -79,7 +79,7 @@ def test_a_plan_from_init_has_nothing_decided_and_is_a_valid_start() -> None:
     assert data["user"]["user-a"]["value"] == "Bearer {env:USER_A_TOKEN}"
     assert [seed["name"] for seed in data["seed"]] == ["orders"]
     assert all(set(op["rules"].values()) == {"decide"} for op in data["op"])
-    assert len(data["op"]) == 7
+    assert len(data["op"]) == 6
     assert [op["declared"] for op in data["op"]][:2] == ["required", "optional"]
     assert "ok" not in text.replace("look", "")
     with pytest.raises(UsageError, match="still has to decide"):

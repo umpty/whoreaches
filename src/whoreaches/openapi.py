@@ -164,6 +164,8 @@ def write(spec: object, roles: list[str], target: str) -> str:
         ]
     rules = ", ".join(f"{quoted(role)} = {quoted(DECIDE)}" for role in roles)
     for one in found:
+        if one.method == "POST" and seeds.get(seed_name(one.path)) == one.path:
+            continue
         lines += ["[[op]]", f"request = {quoted(one.text)}"]
         if one.has_parameter or one.method != "GET":
             lines.append(f"uses = {quoted(DECIDE)}")

@@ -41,7 +41,7 @@ def test_clean_does_not_call_a_record_removed_that_it_cannot_find_a_way_to_remov
     tmp_path: Path,
 ) -> None:
     program, plan = program_plan(tmp_path)
-    plan.write_text(plan.read_text().replace("DELETE /orders/", "DELETE /order/"))
+    plan.write_text(plan.read_text().replace("DELETE /orders/{id}", "DELETE /orders/{id}/gone"))
     with serving(set()) as served:
         target = f"http://127.0.0.1:{served.port}"
         first = program.run("run", "--plan", plan, "--target", target)
@@ -116,10 +116,8 @@ def test_the_dry_run_shows_what_a_write_will_change(tmp_path: Path) -> None:
     done = Program(tmp_path).run(
         "run", "--plan", plan, "--dry-run", "--changes", "--target", "http://127.0.0.1:1"
     )
-    assert "changes existing data, by the plan: the test user on purpose" in done.stdout
-    assert (
-        "changes a fresh record that the run makes and removes" not in done.stdout.split("PATCH")[1]
-    )
+    assert "may change existing data, by the plan: the test user on purpose" in done.stdout
+    assert "touches only a record of this run" not in done.stdout.split("PATCH /orders/4 as")[1]
 
 
 def test_a_list_that_a_user_who_made_nothing_may_not_have_is_not_fine(tmp_path: Path) -> None:
@@ -139,7 +137,7 @@ def test_a_page_that_repeats_the_question_and_holds_more_is_content(tmp_path: Pa
     plan = plan_of(tmp_path, seeded(), op("GET /search?q={marker}", 'uses = "order"\n'))
     with serving({"search-text", "search-real"}) as served:
         summary, _ = harness.run(plan, served.port)
-    assert report.exit_code(summary) == report.NOT_TESTED
+    assert report.exit_code(summary) == report.UNFINISHED
     assert any("answered 200 with content" in why for why in report.reasons(summary))
 
 
@@ -152,7 +150,7 @@ def test_a_role_that_may_see_others_and_is_refused_is_less(tmp_path: Path) -> No
 
 def test_an_api_that_cannot_remove_can_be_run_again_after_one_command(tmp_path: Path) -> None:
     program, plan = program_plan(tmp_path)
-    plan.write_text(plan.read_text().replace("DELETE /orders/", "DELETE /order/"))
+    plan.write_text(plan.read_text().replace("DELETE /orders/{id}", "DELETE /orders/{id}/gone"))
     with serving(set()) as served:
         target = f"http://127.0.0.1:{served.port}"
         program.run("run", "--plan", plan, "--target", target)

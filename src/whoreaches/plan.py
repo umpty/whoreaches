@@ -127,6 +127,8 @@ class Op:
     makes_nothing: bool = False
     existing: str | None = None
     unmarked: str | None = None
+    watch: bool = False
+    mine: bool = False
 
     @property
     def text(self) -> str:
@@ -451,7 +453,11 @@ def parse_seed(data: Table, taken: set[str], environment: set[str]) -> Seed:
             raise UsageError(f"{label} has remove = none, and needs kept, with the reason")
     else:
         remove = Request(*pair(remove_text, f"{label}.remove", WRITES, base | saved, environment))
-        names_record(remove.path, saved, f"{label}.remove")
+        if not made_address(remove.path, make.path, saved):
+            raise UsageError(
+                f"{label}.remove names no record that the run made: its address has to begin "
+                f"with {make.path} and then hold a value that the seed saves, such as {{id}}"
+            )
     owners = owners_of(data.raw("as"), label)
     remove_as = data.text("remove_as")
     status = statuses(data.raw("status"), label)
@@ -471,12 +477,30 @@ def statuses(value: object, label: str) -> tuple[int, ...]:
     return numbers
 
 
-def names_record(path: str, saved: set[str], label: str) -> None:
+def made_address(path: str, seed_path: str, saved: set[str]) -> bool:
+    """Whether an address, in the end, holds the id of a record that the seed makes.
+
+    It has to begin with the address of the seed and then hold a saved value, as
+    /orders/{id} and /orders/{id}/comments do for a seed that posts to /orders.
+    """
+    mine = path.split("?", 1)[0]
+    base = seed_path.split("?", 1)[0].rstrip("/")
+    if "{" in base:
+        return any(name in saved or name in MARKS for name in names_in(mine))
+    if not mine.startswith(f"{base}/"):
+        return False
+    first = mine[len(base) + 1 :].split("/", 1)[0]
+    found = PLACEHOLDER.match(first)
+    return found is not None and (found.group(1) in saved or found.group(1) in MARKS)
+
+
+def names_made(path: str, seed: Seed, saved: set[str], label: str) -> None:
     """A request that changes or removes has to name a record that the run made itself."""
-    if not any(name in saved or name in MARKS for name in names_in(path.split("?", 1)[0])):
+    if not made_address(path, seed.make.path, saved):
         raise UsageError(
-            f"{label} names no record that the run made: its path holds no value that the "
-            "seed saves, such as {id}"
+            f"{label} names no record that the run made: its address has to begin with the "
+            f"address of the seed ({seed.make.path}) and then hold a value that the seed saves, "
+            'such as {id}. Say existing = "the reason" in the operation when it is meant'
         )
 
 
@@ -560,13 +584,16 @@ def parse_op(data: Table, context: Context, line: int) -> Op:
     makes_nothing = data.flag("makes_nothing")
     existing = data.text("existing")
     unmarked = data.text("unmarked")
+    watch = data.flag("watch")
     data.done()
+    if watch and (uses is not None or request.is_write):
+        raise UsageError(f"{name} is watched, so it has to be a read without uses")
     if seed is not None and not pending and existing is None:
         saved = {key for key, _ in seed.save}
         if request.is_write:
-            names_record(request.path, saved, name)
+            names_made(request.path, seed, saved, name)
         if look is not None:
-            names_record(look.path, saved, f"{name}.look")
+            names_made(look.path, seed, saved, f"{name}.look")
     if request.is_write and uses is None:
         raise UsageError(f"{name} writes, and has to say which seed it uses")
     if request.is_write and look is None and look_text != DECIDE:
@@ -583,6 +610,10 @@ def parse_op(data: Table, context: Context, line: int) -> Op:
         makes_nothing,
         existing,
         unmarked,
+        watch,
+        seed is not None
+        and existing is None
+        and made_address(request.path, seed.make.path, {key for key, _ in seed.save}),
     )
 
 

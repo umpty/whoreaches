@@ -41,6 +41,7 @@ BREAKS = (
     "orders-500",
     "patch-500",
     "patch-ignored",
+    "patch-real",
     "notes-500",
     "no-team-for-staff",
 )
@@ -402,6 +403,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def patch(self, row: Row, me: str, role: str | None) -> None:
         faults = self.shop.faults
+        if "patch-real" in faults:
+            self.touch_real()
         wide = "patch-other" in faults and role in {"support", "customer"}
         if row["owner"] == me or role == "admin" or wide:
             self.change(row)
@@ -410,6 +413,12 @@ class Handler(BaseHTTPRequestHandler):
         if "patch-refused-but-done" in faults and role == "customer":
             self.change(row)
         self.reply(403, {"error": "forbidden"})
+
+    def touch_real(self) -> None:
+        with self.shop.lock:
+            for row in self.shop.rows["orders"].values():
+                if row["owner"] == "zed":
+                    row["note"] = "touched by a write that named another record"
 
     def change(self, row: Row) -> None:
         with self.shop.lock:

@@ -14,6 +14,7 @@ LEAKS: Final = 1
 WRONG_USAGE: Final = 2
 UNFINISHED: Final = 3
 NOT_TESTED: Final = 4
+CHANGED: Final = 5
 SCHEMA: Final = 1
 LEVEL_SHOWN: Final = {"none": "-", "own": "own", "team": "team", "all": "all"}
 RULES: Final = {
@@ -55,6 +56,8 @@ def exit_code(summary: Summary) -> int:
     result = summary.result
     if summary.kept:
         return LEAKS
+    if result.changed or result.suspect:
+        return CHANGED
     if result.unfinished or result.left_behind:
         return UNFINISHED
     if (
@@ -154,6 +157,10 @@ def counts(summary: Summary) -> str:
         parts.append(f"{untested} operation{'s' if untested != 1 else ''} not tested")
     if summary.accepted:
         parts.append(f"{len(summary.accepted)} accepted")
+    if summary.result.changed:
+        parts.append(f"{len(summary.result.changed)} differences in existing data")
+    if summary.result.suspect:
+        parts.append(f"{len(summary.result.suspect)} writes that may have changed something else")
     if summary.result.open:
         parts.append(f"{len(summary.result.open)} open to everybody, by the plan")
     if summary.result.unmarked:
@@ -193,6 +200,8 @@ def text(summary: Summary, *, verbose: bool = False) -> str:
         for line in dict.fromkeys(result.existing)
     ]
     lines += [f"kept, by the plan: {clean(line)}" for line in result.kept]
+    lines += [f"changed: {clean(line)}" for line in result.changed]
+    lines += [f"may have changed something else: {clean(line)}" for line in result.suspect]
     lines += [f"less: {line}" for line in lessened(summary)]
     lines += [f"not tested: {why}" for why in reasons(summary)]
     lines += [f"left behind: {clean(text)}" for text in result.left_behind]
@@ -222,6 +231,14 @@ def finding_data(finding: Finding) -> dict[str, object]:
     }
 
 
+def plan_state(number: int, cell: Cell, result: Result) -> str:
+    if number in result.open:
+        return "open"
+    if number in result.unmarked:
+        return "unmarked"
+    return cell.state
+
+
 def document(summary: Summary) -> dict[str, object]:
     result, plan = summary.result, summary.plan
     operations = []
@@ -231,7 +248,7 @@ def document(summary: Summary) -> dict[str, object]:
             cell = result.cells.get((number, role), Cell("untested"))
             cells[role] = {
                 "plan": dict(op.rules)[role],
-                "state": cell.state,
+                "state": plan_state(number, cell, result),
                 "seen": cell.level or None,
                 "reasons": [clean(why) for why in cell.reasons],
                 "less": [clean(why) for why in cell.less],
@@ -265,6 +282,8 @@ def document(summary: Summary) -> dict[str, object]:
             {"operation": plan.ops[n].text, "reason": plan.ops[n].unmarked} for n in result.unmarked
         ],
         "kept": result.kept,
+        "changed": [clean(line) for line in result.changed],
+        "may_have_changed_something_else": [clean(line) for line in result.suspect],
         "writes_on_existing_data": list(dict.fromkeys(result.existing)),
         "not_tested": reasons(summary),
         "without_rule": summary.missing,

@@ -253,7 +253,8 @@ def test_a_write_that_changes_nothing_is_told_and_proves_nothing() -> None:
     assert patched["customer"] == {"untested"}
     assert any("no role was seen changing a record" in why for why in report.reasons(summary))
     assert summary.kept == []
-    assert report.exit_code(summary) == report.NOT_TESTED
+    assert summary.result.suspect
+    assert report.exit_code(summary) == report.CHANGED
 
 
 def test_a_record_that_the_owner_cannot_look_at_is_not_tested(tmp_path: Path) -> None:

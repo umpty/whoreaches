@@ -21,6 +21,8 @@ A list that has the rows of others in it answers 200. So does a search that is t
 
 whoreaches plants a unique marker in the data of every test user, asks every operation as every user, and searches every answer for the marker of anybody else. A finding shows the marker and the place where it was found, so it is never a guess.
 
+Use test users and a test system. An API can change something other than what is asked, and a tool that only looks at the address cannot see that.
+
 Say in a file who the users are, what they own, and which role may do what with whose data:
 
 ```toml
@@ -54,6 +56,7 @@ rules = { guest = "none", customer = "own" }
 
 [[op]]
 request = "GET /orders"
+watch = true
 rules = { guest = "none", customer = "own" }
 ```
 
@@ -102,7 +105,7 @@ Every operation says per role what is allowed:
 
 `whoreaches init api.yaml --role guest --role user --role admin > access.toml` makes a plan from an OpenAPI file, JSON or YAML, with a rule on `decide` in every cell. It writes down what the file says about signing in under `declared`, and uses that nowhere. There is no option to fill in the rules from what the API does today: a fault would become the rule. `init` asks beforehand, with `status = "decide"` in a seed, when the description does not say 201 for a new record. It says on standard error, line by line, what is still to decide, and which paths of the file it could not read (a `$ref` to another file). The paths of `servers` go in the default `--target`. A `decide` in a user or a seed stops the run with exit 2, and in an operation it gives exit 4.
 
-`whoreaches run --openapi api.yaml` names every operation of the file that the plan does not mention.
+`whoreaches run --openapi api.yaml` names every operation of the file that the plan does not mention. What a seed makes or removes is covered by the seed.
 
 A seed makes the data that is searched. `{marker}`, `{phone}` and `{email}` are three forms of one marker, new for every user and every run, so that a field with a format can be searched in its own form. A phone number starts with `+990`, which is no country, and a mail address ends in `@whoreaches.invalid`. `save` keeps values of the answer for the paths and the removal, from a place in the JSON like `id`, `order.id` or `rows[0].id`. `as` limits the users who make one. `remove` is needed, and its path (before a `?`), like that of every request that changes or removes something, has to hold a value that the seed saved, such as `{id}`: a plan cannot name a record that the run did not make. Where the API has no way to remove, say `remove = "none"` and `kept = "the reason"`: what it makes is named under the table as kept, by the plan, and does not change the exit code. A seed has to be answered with 201. When your API answers a new record with another status, say `status = 200` in the seed; any other 2xx is not taken for a new record, and it is named, not removed, because it may be one that was there.
 
@@ -117,7 +120,15 @@ rules = { guest = "none", customer = "own" }
 
 An answer that repeats the question is no leak: every such operation is asked once with a marker that nobody has, and where that comes back, a marker is not counted.
 
-Every request that changes or removes something is checked once more just before it is sent: its address has to name a value that this run made, such as the id of a record, and every other one is refused, however the plan was written. An operation that means to change what exists says why with `existing = "the reason"`; `--dry-run` and the report then show it. The run cannot see a write that ignores its address and changes the account of the user who asks, as some APIs do, so give such a write its own test user.
+Writing is held in three layers.
+
+Before: a run without agreement only reads, apart from the records that the seeds make and remove. Every other request that writes is listed by the program, with the method, the address, the users who send it, and what it is expected to touch: `touches only a record of this run` only when its address holds the id of a record that this run made, otherwise `can change something that exists`. `whoreaches agree --plan access.toml` shows that list and agrees to exactly it. `run --changes` sends nothing else, and refuses to start, with exit 2, while the list is not agreed to. A changed plan has a changed list and needs a new agreement. `--dry-run` shows the same list. Every request that changes or removes something is also checked just before it is sent: its address has to name a value that this run made under the address of its seed, such as `/orders/{id}`, `/orders/{id}.json` or `/orders/{id}:cancel`, and every other one is refused, however the plan was written. An operation that means to change what exists says why with `existing = "the reason"`, and the list and the report show it.
+
+Around: with `--changes`, every read that says `watch = true` is read as every user before the first record is made, and again after the last one is removed. Every difference outside the records of this run is named, by path and never with a value, and the exit code is 5. A write cannot be called fine while no read is watched: it is not tested.
+
+After each write: an answer 2xx to a user who may not write, while the record that was asked for stays as it was, means that something else may have been changed. No more of that operation is sent, it is named, it is not tested, and the exit code is 5.
+
+That is all that is promised. A write that ignores its address and changes something that no watched read shows is not seen.
 
 A `POST` operation that makes records of its own is named under left behind after it ran, because only seeds are removed. Say `makes_nothing = true` in it when it makes none.
 
@@ -141,7 +152,7 @@ reason = "the name of the reviewer is shown under every review"
 request = "GET /reviews"
 ```
 
-Rules that need no marker are decided without one. An operation that every role may use (`all` for all) is not asked, and is told as open to everybody, by the plan. A role with rule `none` that is refused with 401 or 403 where a role that may was answered is decided. An operation whose answers hold none of the data of the seeds says `unmarked = "the reason"`, is not asked, and shows as `unmarked`. None of these makes the run not tested, and `examples/ordinary.toml` is a plan for an ordinary API that comes out at exit 0.
+Rules that need no marker are decided without one. An operation that every role may use (`all` for all) is not asked, and is told as open to everybody, by the plan. A role with rule `none` that is refused with 401 or 403 where a role that may was answered is decided. An operation whose answers hold none of the data of the seeds says `unmarked = "the reason"`, is not asked, and shows as `unmarked`. None of these makes the run not tested, and each stands in every form of output, also `--quiet` and `--json` (the states `open` and `unmarked`), as decided by the plan and never as tested. `examples/ordinary.toml` is a plan for an ordinary API that comes out at exit 0, and `whoreaches run --plan examples/ordinary.toml --openapi examples/ordinary.json` does too: the requests that a seed makes and removes need no operation.
 
 An answer of 200 with content and without a marker, to a role that may get nothing there, decides nothing by itself: it may be the data of somebody else that the seeds did not make. The cell is not tested, unless the answer is empty or the plan says that it is known:
 
@@ -171,13 +182,14 @@ until = 2027-02-01
 
 | Exit code | Means |
 |---|---|
-| 0 | Nothing leaks, and every operation was tested for every role |
+| 0 | Nothing leaks, and every operation was tested, or decided by the plan, for every role |
 | 1 | Data reaches a role that may not see or change it |
 | 2 | Wrong usage, or a plan that is refused. Nothing was sent |
 | 3 | The run could not finish, or records are left behind. What is left is named |
 | 4 | Something could not be tested |
+| 5 | Existing data differs after the run, or a write may have changed something else |
 
-With several of them, 1 goes before 3 and 3 before 4. After a signal the code is 128 plus its number, and what was found until then is printed.
+With several of them, 1 goes before 5, 5 before 3 and 3 before 4. After a signal the code is 128 plus its number, and what was found until then is printed.
 
 Not tested is never good. It is the case when:
 
@@ -215,7 +227,7 @@ A leak in the table is shown once for every user and operation, with all the own
 
 ### What it does to your data
 
-Use a test environment. A run makes records with the seeds, one for every user that the seed names, and removes them again with `remove`. Nothing else is written without `--changes`. With it, an operation that writes is tried on fresh records that the run made for it, one for every pair of users, and each is removed afterwards. A real record is never named in a request. No answer is printed or kept: of an answer only the values that `save` names go in the journal, and a report has paths, names of users, and the markers that the run made. In a path a key is shown when it is a plain word, letters and underscores with at most two digits at the end. Any other key is written as `{key}`, so that ids, addresses and tokens used as keys stay out.
+Use test users and a test system. A run makes records with the seeds, one for every user that the seed names, and removes them again with `remove`. Nothing else is written without `--changes` and an agreement to the list. With them, an operation that writes is tried on fresh records that the run made for it, one for every pair of users, and each is removed afterwards. The address of every request that writes names a record that this run made. No answer is printed or kept: of an answer only the values that `save` names go in the journal, and a report has paths, names of users, and the markers that the run made. In a path a key is shown when it is a plain word, letters and underscores with at most two digits at the end. Any other key is written as `{key}`, so that ids, addresses and tokens used as keys stay out.
 
 What is left over is named at the end of every run, also after an error or a signal, and a 404 on a removal is a record that is left unless the run saw it deleted itself.
 
@@ -225,7 +237,7 @@ Every record is written down in a journal before the next step, in `$XDG_STATE_H
 whoreaches clean --plan access.toml
 ```
 
-A removal that is answered with 2xx or 404 is believed only when a read of the plan finds the record gone. When the API cannot remove them at all, accept that they stay once, with `whoreaches clean --plan access.toml --forget`, which names every marker again, and the next run is possible.
+A removal is called done only when a read of the plan, with a login that worked a moment before, saw the record first and then got the answer for a missing record, or an answer without it. Otherwise it is named as not known, and the record stays in the journal. When the API cannot remove them at all, accept that they stay once, with `whoreaches clean --plan access.toml --forget`, which names every marker again, and the next run is possible.
 
 A record whose answer never arrived has no id. `clean` names its marker, so that it can be found in the data.
 
@@ -263,7 +275,7 @@ whoreaches makes its own records with a marker in them, so it needs no ids and n
 | `agreement` | | See above |
 | `user.<name>` | | `role`, `team`, and `header` with `value`, or `anonymous` set to `true`. `value` has to take the secret from `{env:NAME}` and be at least 8 characters |
 | `seed` | | `name`, `request`, `json` or `body`, `headers`, `save`, `remove`, `kept`, `as`, `remove_as`, `status` |
-| `op` | | `request`, `rules` (one for every role), `uses`, `json`, `body`, `headers`, `look`, `wait`, `declared`, `makes_nothing`, `existing`, `unmarked` |
+| `op` | | `request`, `rules` (one for every role), `uses`, `json`, `body`, `headers`, `look`, `wait`, `declared`, `makes_nothing`, `existing`, `unmarked`, `watch` |
 | `public` | | `field`, `reason`, `request` |
 | `known` | | `request`, `reason` |
 | `accept` | | `finding`, `reason`, `until` |
@@ -280,7 +292,7 @@ whoreaches makes its own records with a marker in them, so it needs no ids and n
 | `--sarif FILE` | SARIF 2.1.0 in a file, readable by the owner only |
 | `--audit FILE` | Every request, in a file, readable by the owner only |
 | `--dry-run` | Show what would be sent. Nothing is sent and no name is looked up |
-| `--quiet` | Leaks and what is not tested, on standard error, and nothing else |
+| `--quiet` | Leaks, what is not tested, what the plan decided, and what changed, on standard error, and nothing else |
 | `--verbose` | Also the fields that are public by plan |
 
 | Option of `init` | |
@@ -288,7 +300,7 @@ whoreaches makes its own records with a marker in them, so it needs no ids and n
 | `--role NAME` | A role of the API, as often as needed. `guest` is anonymous and every other role gets two users. Without it: guest, user and admin |
 | `--target URL` | The address to write in the plan. `http://127.0.0.1:8000` without it |
 
-`whoreaches clean` takes `--plan` and `--target`, like `run`, and `--forget`.
+`whoreaches clean` takes `--plan` and `--target`, like `run`, and `--forget`. `whoreaches agree` takes `--plan` and `--target`.
 
 `--json` and the fields of the SARIF file are described in [docs/output.md](docs/output.md).
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from whoreaches import marks
+from whoreaches.about import About
 from whoreaches.plan import Op, Request, User
 from whoreaches.records import Record
 from whoreaches.results import (
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from whoreaches.engine import Engine
 
 APPLIED: Final = "allowed and applied"
+SUSPECT: Final = "accepted and nothing changed"
 GONE: Final = {404, 410}
 POLL: Final = 0.5
 
@@ -52,11 +54,15 @@ class Writes:
         engine.gaps(number, op.uses)
         applied = False
         failed: list[str] = []
+        stopped = False
         for owner in owners:
             for reader in engine.users():
+                if stopped:
+                    break
                 outcome = self.attempt(Ask(number, op, reader, owner), owner, op.look)
+                stopped = outcome == SUSPECT
                 applied = applied or outcome == APPLIED
-                if outcome not in {APPLIED, "ok"}:
+                if outcome not in {APPLIED, "ok", SUSPECT}:
                     failed.append(outcome)
         if not applied and not any(f.op == op.text for f in engine.result.findings):
             engine.every_role(
@@ -73,6 +79,7 @@ class Writes:
         engine.fresh.append(record)
         change = marks.make(owner.name, "change")
         engine.finder.add(change)
+        engine.changes[record.key] = change
         outcome = self.settle(Trial(ask, owner, record, change, look))
         engine.drop(record)
         return outcome
@@ -90,6 +97,7 @@ class Writes:
         while True:
             status, hits, _ = self.look_at(trial)
             if succeeded(status) and any(hit.mark is trial.record.mark for hit in hits):
+                self.engine.visible.add(trial.record.key)
                 self.engine.prove(
                     Ask(trial.ask.number, trial.ask.op, trial.owner, trial.owner, trial.record),
                     trial.look,
@@ -119,7 +127,11 @@ class Writes:
         if existing:
             engine.result.existing.append(f"{ask.op.text}: {ask.op.existing}")
         answer = engine.send(
-            ask.reader, ask.op.request, values, f"write {ask.op.text}", existing=existing
+            ask.reader,
+            ask.op.request,
+            values,
+            f"write {ask.op.text}",
+            about=About(existing, engine.plan.seed(ask.op.uses) if ask.op.uses else None),
         )
         if not answer.is_complete or answer.limited:
             return f"{ask.reader.name}: {answer.fault or 'the server limited the rate'}"
@@ -134,6 +146,17 @@ class Writes:
             else:
                 engine.found(ask, holder, hit, status, ask.op.request.text)
         after, hits, complete = self.look_at(trial)
+        return self.outcome(trial, cell, status, (after, hits, complete))
+
+    def outcome(
+        self,
+        trial: Trial,
+        cell: Cell,
+        status: int,
+        looked: tuple[int | None, list[marks.Hit], bool],
+    ) -> str:
+        ask, owner = trial.ask, trial.owner
+        after, hits, complete = looked
         gone = after in GONE
         trial.record.gone = gone and ask.op.request.method == "DELETE"
         if not complete or not (gone or succeeded(after)):
@@ -147,6 +170,8 @@ class Writes:
             return "ok"
         if changed:
             return APPLIED
+        if not ask.should and succeeded(status):
+            return self.suspected(cell, ask, status)
         if ask.should:
             self.not_applied(cell, ask.reader, status)
         elif not (succeeded(status) or status in REFUSED):
@@ -154,6 +179,16 @@ class Writes:
                 "untested", f"{ask.reader.name}: the answer was {status}, which decides nothing"
             )
         return "ok"
+
+    def suspected(self, cell: Cell, ask: Ask, status: int) -> str:
+        """Accepted, and the record stayed as it was: something else may have been changed."""
+        text = (
+            f"{ask.reader.name} was answered {status} and the record stayed as it was, so "
+            "something else may have been changed. No more of this operation was sent"
+        )
+        self.engine.result.suspect.append(f"{ask.op.text}: {text}")
+        cell.note("untested", text)
+        return SUSPECT
 
     @staticmethod
     def not_applied(cell: Cell, reader: User, status: int) -> None:

@@ -16,7 +16,7 @@ from types import FrameType
 from typing import Final, NoReturn, override
 lazy import ssl
 
-lazy from whoreaches import marks, openapi, report
+lazy from whoreaches import agree, marks, openapi, report
 lazy from whoreaches import plan as plans
 lazy from whoreaches.clean import Secrets, clean
 lazy from whoreaches.engine import Engine, Settings
@@ -31,14 +31,27 @@ CLOSED_PIPE: Final = errno.EINVAL if sys.platform == "win32" else errno.EPIPE
 SIGNALLED: Final = 128
 SIGNALS: Final = ("SIGINT", "SIGTERM", "SIGHUP")
 CODES: Final = (
-    "exit codes: 0 nothing leaks and everything was tested, 1 data reaches a role that may not "
-    "see or change it, 2 wrong usage or a plan that is refused, 3 the run could not finish or "
-    "records are left behind, 4 something could not be tested. The lowest of 1, 3 and 4 counts. "
-    "After a signal it is 128 plus its number"
+    "exit codes: 0 everything was tested, or decided by the plan, and nothing leaks, 1 data "
+    "reaches a role that may not see or change it, 2 wrong usage or a plan that is refused, "
+    "3 the run could not finish or records are left behind, 4 something could not be tested, "
+    "5 existing data differs after the run, or a write may have changed something else. "
+    "The first of 1, 5, 3 and 4 counts. After a signal it is 128 plus its number"
+)
+QUIET: Final = (
+    "LEAK",
+    "not tested",
+    "left behind",
+    "stopped",
+    "changed",
+    "may have changed",
+    "open to everybody",
+    "unmarked",
+    "kept, by the plan",
+    "writes on existing data",
 )
 EXAMPLE: Final = "example: %(prog)s run --plan access.toml"
 SHORTEST_TOKEN: Final = 8
-WRITE_REQUESTS: Final = 5
+WRITE_REQUESTS: Final = 6
 
 
 class Parser(argparse.ArgumentParser):
@@ -77,6 +90,14 @@ def build() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]
         "--quiet", action="store_true", help="leaks and what is not tested, on standard error only"
     )
     run.add_argument("--verbose", action="store_true", help="also name what is public by plan")
+    agreeing = commands.add_parser(
+        "agree",
+        allow_abbrev=False,
+        help="agree to the list of writes that run --changes would send",
+        epilog="example: %(prog)s --plan access.toml",
+    )
+    agreeing.add_argument("--plan", required=True, type=Path, help="the plan file")
+    agreeing.add_argument("--target", help="the address, in place of the one in the plan")
     clean_up = commands.add_parser(
         "clean",
         allow_abbrev=False,
@@ -97,7 +118,7 @@ def build() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]
     init.add_argument("openapi", type=Path, help="an OpenAPI file, JSON or YAML")
     init.add_argument("--role", action="append", help="a role of the API, as often as needed")
     init.add_argument("--target", help="the address to test, http://127.0.0.1:8000 by default")
-    return parser, {"run": run, "clean": clean_up, "init": init}
+    return parser, {"run": run, "agree": agreeing, "clean": clean_up, "init": init}
 
 
 def today() -> datetime.date:
@@ -196,7 +217,7 @@ def dry_run(plan: plans.Plan, target: plans.Target, *, changes: bool) -> str:
         lines.append(f"{count} x {clean(seed.make.text)}, and {removal} for each")
         total += (2 if seed.remove else 1) * count
         looks = any(op.uses == seed.name and not op.request.is_write for op in plan.ops)
-        total += count if looks and seed.remove else 0
+        total += 2 * count if looks and seed.remove else 0
     anyone = max(owners.values(), default=0)
     for op in plan.ops:
         if not op.is_decided:
@@ -212,18 +233,51 @@ def dry_run(plan: plans.Plan, target: plans.Target, *, changes: bool) -> str:
                 what = (
                     f"existing data, by the plan: {clean(op.existing)}"
                     if op.existing
-                    else "a fresh record that the run makes and removes"
+                    else "a record of this run"
+                    if op.mine
+                    else "something that may exist"
                 )
-                lines.append(f"{clean(op.text)} changes {what}")
+                lines.append(f"{clean(op.text)} may change {what}")
             else:
                 count = held * (1 + 2 * users) if op.uses else held + 2 * users
                 count += held * users if op.uses and uses_marker(op) else users * uses_marker(op)
             lines.append(f"{clean(op.text)} as each of {users} users, twice: {count} requests")
             total += count
+    watches = sum(1 for op in plan.ops if op.watch and op.is_decided)
+    total += 2 * watches * users if changes else 0
     total += len(signed_in) if any(not op.request.is_write for op in plan.ops) else 0
     seconds = total / plan.limits.rate
     lines += ["", f"about {total} requests, so about {seconds:.0f} seconds at the pace"]
     return "\n".join(lines) + "\n"
+
+
+def covered(plan: plans.Plan) -> list[str]:
+    """What the plan speaks for: its operations, and the requests that its seeds make and remove."""
+    texts = [op.text for op in plan.ops]
+    for seed in plan.seeds:
+        texts += [seed.make.text, *([seed.remove.text] if seed.remove else [])]
+    return texts
+
+
+def agree_command_line(args: argparse.Namespace) -> str:
+    return f"{PROGRAM} agree --plan {shlex.quote(clean(str(args.plan)))}" + (
+        f" --target {shlex.quote(clean(args.target))}" if args.target else ""
+    )
+
+
+def agree_command(args: argparse.Namespace) -> int:
+    plan = plans.load(args.plan, today())
+    target = choose_target(plan, args.target)
+    lines = agree.writes_list(plan)
+    sys.stdout.write(agree_text(lines, target.text))
+    agree.agree(args.plan, target.text, lines)
+    sys.stdout.write(f"agreed to these {len(lines)} writes. run --changes sends exactly them\n")
+    return report.CLEAN
+
+
+def agree_text(lines: list[str], target: str) -> str:
+    head = f"writes that run --changes may send to {clean(target)}:"
+    return "\n".join([head, *[f"  {line}" for line in lines], ""]) if lines else "no writes\n"
 
 
 def run_command(args: argparse.Namespace) -> int:
@@ -233,9 +287,19 @@ def run_command(args: argparse.Namespace) -> int:
     secrets = Secrets()
     environment = read_environment(plan, secrets)
     spec = openapi.load(args.openapi) if args.openapi else None
+    lines = agree.writes_list(plan)
     if args.dry_run:
         sys.stdout.write(shown(dry_run(plan, target, changes=args.changes), secrets))
+        sys.stdout.write(shown(agree_text(lines, target.text), secrets))
+        said = "agreed" if agree.agreed(args.plan, target.text, lines) else "not agreed yet"
+        sys.stdout.write(f"{said}: {agree_command_line(args)}\n")
         return report.CLEAN
+    if args.changes and not agree.agreed(args.plan, target.text, lines):
+        sys.stdout.write(shown(agree_text(lines, target.text), secrets))
+        raise UsageError(
+            f"--changes sends only what was agreed to, and this list is not agreed to. "
+            f"Agree with: {agree_command_line(args)}"
+        )
     addresses = allowed(target, plan.agreement, today())
     path = state_file(args.plan, target.text)
     if left_over(path) or path.exists():
@@ -263,7 +327,7 @@ def run_command(args: argparse.Namespace) -> int:
     if spec:
         missing = [
             f"{one}: the plan has no rule for it"
-            for one in openapi.without_rule(spec, [op.text for op in plan.ops])
+            for one in openapi.without_rule(spec, covered(plan))
         ]
         missing += [
             f"{clean(path)}: not read from the description" for path in openapi.unread(spec)
@@ -360,7 +424,7 @@ def emit(summary: report.Summary, args: argparse.Namespace, secrets: Secrets) ->
         sys.stdout.write(shown(report.text(summary, verbose=args.verbose), secrets))
     else:
         for line in report.text(summary).splitlines():
-            if line.startswith(("LEAK", "not tested", "left behind", "stopped")):
+            if line.startswith(QUIET):
                 say(secrets.show(line) + "\n")
 
 
@@ -446,7 +510,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         try:
             args = build()[0].parse_args(argv)
-            commands = {"run": run_command, "clean": clean_command, "init": init_command}
+            commands = {
+                "run": run_command,
+                "agree": agree_command,
+                "clean": clean_command,
+                "init": init_command,
+            }
             code = commands[args.command](args)
         except UsageError as error:
             say(f"{PROGRAM}: {clean(str(error))}\n")

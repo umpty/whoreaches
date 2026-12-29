@@ -86,7 +86,7 @@ Out of scope: a port on this machine that is forwarded to another one, a server 
 ## Choices
 
 - **Seeds are the only way to make data.** The plan names what is made and how it is removed, so nothing runs that the user did not write.
-- **Own records only.** A write is tried on records that the run made for it, one for every pair of users, and removed again. Real records are never named in a request.
+- **Own records only.** A write is tried on records that the run made for it, one for every pair of users, and removed again. The address of every request that writes names a record that the run made, a list of them is agreed to before `--changes` sends, watched reads are compared before and after, and a write that is accepted while its record stays as it was stops that operation.
 - **A marker has to be seen first.** Before a cell counts, somebody who may see the marker has to see it, with a wait for an index that lags. Otherwise the cell is not tested.
 - **A control marker finds echoes.** An operation that has the marker in the question is asked once with a marker that nobody owns. Where that comes back, it is the answer repeating the question.
 - **An unusual refusal is a refusal.** 401, 403 and 404 all count. A 200 with an error text counts when no marker is in it.
@@ -105,7 +105,7 @@ Out of scope: a port on this machine that is forwarded to another one, a server 
 - The 15 faults of the shop are found, each alone, and the repaired shop has no finding, with every cell tested.
 - A wrong token, a 404 for everything, a rate limit, a redirect and a server that does not answer are never "fine".
 - After a full run, when stopped halfway and after `kill -9` and `clean`, the shop holds the records that it held before, and no value of them is in any output.
-- Counted at the server: never more than 5 requests a second, and nothing but GET without `--changes`, except the seeds and their removal.
+- Counted at the server: never more than 5 requests a second, and nothing but GET without `--changes` and an agreement to the list of writes, except the seeds and their removal.
 - A host that is not this machine is refused without a valid agreement, and no redirect is followed.
 - Marked tokens show up in no output.
 - Every option, exit code, key and JSON field is documented and tested.

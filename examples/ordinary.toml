@@ -34,6 +34,7 @@ rules = { guest = "none", customer = "own", admin = "all" }
 
 [[op]]
 request = "GET /orders"
+watch = true
 rules = { guest = "none", customer = "own", admin = "all" }
 
 [[op]]

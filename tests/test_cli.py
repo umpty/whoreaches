@@ -160,6 +160,8 @@ def test_json_has_the_documented_fields(program: Program) -> None:
         "unmarked",
         "kept",
         "writes_on_existing_data",
+        "changed",
+        "may_have_changed_something_else",
         "left_behind",
         "notes",
         "stopped",
@@ -221,7 +223,7 @@ def test_a_dry_run_sends_nothing_and_names_what_would_be_written(program: Progra
     assert "nothing was sent" in done.stdout
     assert "2 x POST /orders, and DELETE /orders/{id} for each" in done.stdout
     assert "GET /orders/{id} as each of 3 users, twice: 14 requests" in done.stdout
-    assert "about 22 requests, so about 4 seconds at the pace" in done.stdout
+    assert "about 24 requests, so about 5 seconds at the pace" in done.stdout
 
 
 def test_a_target_that_is_not_this_machine_is_refused_before_any_request(program: Program) -> None:
@@ -318,7 +320,7 @@ def test_an_operation_that_is_not_decided_is_not_tested(program: Program) -> Non
         done = program.run(
             "run", "--plan", program.plan, "--target", f"http://127.0.0.1:{served.port}"
         )
-    assert done.returncode == 4
+    assert done.returncode == 3
     assert "not tested: GET /orders/{id}: the plan still has to decide" in done.stdout
 
 
