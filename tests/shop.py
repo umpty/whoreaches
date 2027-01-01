@@ -43,6 +43,7 @@ BREAKS = (
     "patch-ignored",
     "patch-real",
     "list-clock",
+    "post-real",
     "delete-twice-204",
     "notes-500",
     "no-team-for-staff",
@@ -196,12 +197,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/reviews" and method == "GET":
             self.reviews(me, staff)
         elif method == "POST" and path in {"/orders", "/notes", "/reviews"}:
+            self.touch_on_create()
             self.create(path[1:], me, team)
         elif m := re.fullmatch(r"/orders/(\d+)/invoice", path):
             self.invoice(shop.rows["orders"].get(int(m[1])), me, staff, path)
         elif m := re.fullmatch(r"/(orders|reviews)/(\d+)", path):
             if method == "DELETE":
                 self.remove(m[1], int(m[2]), me, role)
+            elif m[1] == "reviews":
+                self.review(shop.rows["reviews"].get(int(m[2])), me)
             else:
                 self.order(shop.rows["orders"].get(int(m[2])), me, staff)
         elif path == "/orders" and method == "GET":
@@ -227,6 +231,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(204, b"")
         else:
             self.reply(403, {"error": "forbidden"})
+
+    def touch_on_create(self) -> None:
+        if "post-real" in self.shop.faults:
+            self.touch_real()
 
     def create(self, kind: str, me: str | None, team: str | None) -> None:
         if me is None:
@@ -432,6 +440,14 @@ class Handler(BaseHTTPRequestHandler):
     def change(self, row: Row) -> None:
         with self.shop.lock:
             row["text"] = self.payload().get("text", row.get("text"))
+
+    def review(self, row: Row | None, me: str | None) -> None:
+        if me is None:
+            self.reply(401, {"error": "sign in"})
+        elif row is None:
+            self.reply(404, {"error": "not found"})
+        else:
+            self.reply(200, view(row))
 
     def reviews(self, me: str | None, staff: bool) -> None:
         shop = self.shop

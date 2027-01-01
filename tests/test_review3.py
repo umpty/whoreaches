@@ -20,6 +20,7 @@ from whoreaches.plan import Request
 from whoreaches.records import Journal
 
 ROOT = Path(__file__).parent.parent
+UNREADABLE = seeded().replace("DELETE /orders/{id}", "DELETE /orders/{id}:cancel")
 WATCH = op("GET /orders", "watch = true\n")
 NOTE_READ = op("GET /notes/{id}", 'uses = "note"\n')
 PATCH = op(
@@ -214,14 +215,13 @@ def test_a_seed_cannot_remove_at_another_address(tmp_path: Path) -> None:
         plans.load(plan_of(tmp_path, other, READ), TODAY)
 
 
-def test_a_removal_is_not_known_when_no_read_of_the_plan_shows_the_record(
-    tmp_path: Path,
-) -> None:
+def test_a_removal_is_not_sent_when_its_address_cannot_show_the_record(tmp_path: Path) -> None:
     journal = Journal(tmp_path / "journal.json")
     with serving(set()) as served:
-        summary, _ = harness.run(plan_of(tmp_path, seeded(), OPEN), served.port, journal=journal)
+        summary, _ = harness.run(plan_of(tmp_path, UNREADABLE, OPEN), served.port, journal=journal)
+        assert "DELETE" not in methods(served)
     assert report.exit_code(summary) == report.UNFINISHED
-    assert any("no read of the plan can show" in line for line in summary.result.left_behind)
+    assert any("nothing at the address" in line for line in summary.result.left_behind)
     assert len(journal.open) == 2
 
 
@@ -235,14 +235,14 @@ def test_clean_names_a_record_as_not_known_when_the_plan_has_no_read_for_it(
     tmp_path: Path,
 ) -> None:
     program = Program(tmp_path)
-    plan = plan_of(tmp_path, seeded(), OPEN)
+    plan = plan_of(tmp_path, UNREADABLE, OPEN)
     with serving(set()) as served:
         target = f"http://127.0.0.1:{served.port}"
         first = program.run("run", "--plan", plan, "--target", target)
         cleaned = program.run("clean", "--plan", plan, "--target", target)
     assert first.returncode == report.UNFINISHED
     assert cleaned.returncode == report.UNFINISHED
-    assert "no read of the plan can show" in cleaned.stdout
+    assert "nothing at the address" in cleaned.stdout
 
 
 def test_what_the_plan_decided_stands_in_quiet_and_in_json(tmp_path: Path) -> None:

@@ -51,7 +51,7 @@ def test_clean_does_not_call_a_record_removed_that_it_cannot_find_a_way_to_remov
     assert cleaned.returncode == 3
     assert "0 removed, 2 left" in cleaned.stdout
     assert "counted as removed" not in cleaned.stdout
-    assert "still there" in cleaned.stdout
+    assert "nothing at the address" in cleaned.stdout
 
 
 def test_a_removal_that_is_answered_200_and_did_nothing_is_left_behind(tmp_path: Path) -> None:
@@ -137,7 +137,7 @@ def test_a_page_that_repeats_the_question_and_holds_more_is_content(tmp_path: Pa
     plan = plan_of(tmp_path, seeded(), op("GET /search?q={marker}", 'uses = "order"\n'))
     with serving({"search-text", "search-real"}) as served:
         summary, _ = harness.run(plan, served.port)
-    assert report.exit_code(summary) == report.UNFINISHED
+    assert report.exit_code(summary) == report.NOT_TESTED
     assert any("answered 200 with content" in why for why in report.reasons(summary))
 
 

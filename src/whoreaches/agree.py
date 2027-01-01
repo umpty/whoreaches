@@ -43,9 +43,14 @@ def writes_list(plan: Plan) -> list[str]:
         lines.append(f"{with_content(seed.make)} as {owners}: {what} (seed {clean(seed.name)})")
         if seed.remove is not None:
             who = clean(seed.remove_as) if seed.remove_as else "its owner"
+            taken = "".join(
+                f", {{{clean(name)}}} from {clean(place)} of the answer"
+                for name, place in seed.save
+                if f"{{{name}}}" in seed.remove.path
+            )
             lines.append(
                 f"{with_content(seed.remove)} as {who}: removes what the seed made "
-                f"(seed {clean(seed.name)})"
+                f"(seed {clean(seed.name)}{taken})"
             )
     for op in plan.ops:
         if not op.request.is_write or not op.is_decided:
@@ -61,22 +66,34 @@ def writes_list(plan: Plan) -> list[str]:
 
 
 def details(plan: Plan) -> list[str]:
-    """What else decides what the writes do, for the fingerprint."""
-    found = [
-        f"{seed.name} {seed.save} {seed.status} {seed.kept} {seed.owners} {seed.remove_as}"
-        for seed in plan.seeds
-    ]
-    found += [
-        f"{op.text} {op.uses} {op.look} {op.existing} {op.makes_nothing}"
-        for op in plan.ops
-        if op.request.is_write and op.is_decided
-    ]
+    """What else decides what the writes do: it is agreed to with them."""
+    found: list[str] = []
+    for seed in plan.seeds:
+        saved = ", ".join(f"{name} from {place}" for name, place in seed.save)
+        owners = ", ".join(seed.owners) if seed.owners else "each user"
+        status = ", ".join(str(one) for one in seed.status)
+        found.append(
+            f"seed {clean(seed.name)}: saves {clean(saved)}; status {status}; made by "
+            f"{clean(owners)}; removed by {clean(seed.remove_as or 'its owner')}; "
+            f"kept: {clean(seed.kept or 'no')}"
+        )
+    for op in plan.ops:
+        if op.request.is_write and op.is_decided:
+            look = with_content(op.look) if op.look else "nothing"
+            found.append(
+                f"{clean(op.text)}: uses {clean(op.uses or 'nothing')}; looks with {look}; "
+                f"existing: {clean(op.existing or 'no')}; makes nothing: {op.makes_nothing}"
+            )
     return found
 
 
+def agreed_lines(plan: Plan, target: str) -> list[str]:
+    """Everything that an agreement covers, one line each."""
+    return [f"target {clean(target)}", *writes_list(plan), *details(plan)]
+
+
 def fingerprint(plan: Plan, target: str) -> str:
-    text = SEPARATOR.join([target, *writes_list(plan), *details(plan)])
-    return hashlib.sha256(text.encode()).hexdigest()
+    return hashlib.sha256(SEPARATOR.join(agreed_lines(plan, target)).encode()).hexdigest()
 
 
 def agreement_file(plan: Path, target: str) -> Path:
@@ -98,18 +115,18 @@ def agree(plan_file: Path, target: str, plan: Plan) -> None:
         stream.write(fingerprint(plan, target) + "\n")
 
 
-def write_file(path: Path, plan: Plan) -> None:
-    """The list as a file for a repository: a person makes it, a pipeline only compares."""
-    path.write_text("".join(f"{line}\n" for line in writes_list(plan)))
+def write_file(path: Path, plan: Plan, target: str) -> None:
+    """The agreement as a file for a repository: a person makes it, a pipeline only compares."""
+    path.write_text("".join(f"{line}\n" for line in agreed_lines(plan, target)), encoding="utf-8")
 
 
-def same_as_file(path: Path, plan: Plan) -> list[str]:
-    """The lines that differ from the agreed file. Empty when the list is the agreed one."""
+def same_as_file(path: Path, plan: Plan, target: str) -> list[str]:
+    """The lines that differ from the agreed file. Empty when nothing differs."""
     try:
-        wanted = path.read_text().splitlines()
-    except OSError:
+        wanted = path.read_text(encoding="utf-8").splitlines()
+    except OSError, ValueError:
         return [f"the agreed list {clean(str(path))} cannot be read"]
-    now = writes_list(plan)
+    now = agreed_lines(plan, target)
     return [f"- {line}" for line in wanted if line not in now] + [
         f"+ {line}" for line in now if line not in wanted
     ]

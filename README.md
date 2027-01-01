@@ -132,7 +132,7 @@ Around: with `--changes`, every read that says `watch = true` is read as every u
 
 After each write: an answer 2xx to a user who may not write, while the record that was asked for stays as it was, means that something else may have been changed. No more of that operation is sent, it is named, it is not tested, and the exit code is 5.
 
-In a pipeline, keep the agreed list in the repository: a person makes it with `whoreaches agree --plan access.toml --file agreed.txt` and commits it, and the pipeline runs `whoreaches run --plan access.toml --agreed agreed.txt`, which only compares and refuses, with the lines that differ, when the writes are other ones. The agreement covers method, address, user and content, so a changed body asks again. Watched reads are matched by the id of a record, never by its place in a list, every difference is counted, and what is not shown is told as a number.
+In a pipeline, keep the agreed list in the repository: a person makes it with `whoreaches agree --plan access.toml --file agreed.txt` and commits it, and the pipeline runs `whoreaches run --plan access.toml --agreed agreed.txt`, which only compares and refuses, with the lines that differ, when the writes are other ones. The file holds everything the agreement covers: the target, every request with its content and users, which field of an answer each id comes from, and how a write is looked at, so a change of any of them is refused. Watched reads are matched by the id of a record, never by its place in a list, every difference is counted, and what is not shown is told as a number.
 
 That is all that is promised. A write that ignores its address and changes something that no watched read shows is not seen.
 
@@ -237,7 +237,7 @@ A leak in the table is shown once for every user and operation, with all the own
 
 Use test users and a test system. With an agreement to the list, a run makes records with the seeds, one for every user that the seed names, and removes them again with `remove`. Without it nothing is written at all. Operations that write run only with `--changes` too, and then an operation that writes is tried on fresh records that the run made for it, one for every pair of users, and each is removed afterwards. The address of every request that writes names a record that this run made. No answer is printed or kept: of an answer only the values that `save` names go in the journal, and a report has paths, names of users, and the markers that the run made. In a path a key is shown when it is a plain word, letters and underscores with at most two digits at the end. Any other key is written as `{key}`, so that ids, addresses and tokens used as keys stay out.
 
-What is left over is named at the end of every run, also after an error or a signal, and a 404 on a removal is a record that is left unless the run saw it deleted itself.
+What is left over is named at the end of every run, also after an error or a signal, and a removal that is answered with 404 counts only when the read afterwards finds nothing.
 
 Every record is written down in a journal before the next step, in `$XDG_STATE_HOME/whoreaches`, readable by the owner only. A run that is stopped by a signal removes what it made and still reports. After `kill -9` or a power cut, the next `run` is refused until the records are removed:
 
@@ -245,7 +245,7 @@ Every record is written down in a journal before the next step, in `$XDG_STATE_H
 whoreaches clean --plan access.toml
 ```
 
-Every removal is of a record in the journal of this run, made on the same address and with the same removal request, and just before it a read of the plan has to show that the record still carries our mark. With no mark or no read it is not sent, and the record is named. Cleaning up needs the same agreement. A removal is called done only when a read of the plan, with a login that worked a moment before, saw the record first and then got the answer for a missing record, or an answer without it. A record that the run saw deleted itself, by an operation, gets no second removal. Otherwise it is named as not known, and stays in the journal.
+A removal is sent only for a record in the journal of this run, on the same address and with the same removal request, and only when this holds: the very address that is about to be removed, read a moment before as the same user, gives back an object that carries the saved id, in the field it was saved from, and our mark. So the API has to answer `GET` on the address of a removal. Where it does not, or answers with something else, nothing is removed, the record is named with its marker and stays in the journal, and you remove it yourself or accept it with `clean --forget`. A removal address has no query. Cleaning up needs the same agreement. A removal is called done when the same read afterwards gets the answer for a missing record, or one without our mark. A record that the run saw deleted by an operation gets no second removal.
 
 A record whose answer never arrived has no id. `clean` names its marker, so that it can be found in the data.
 
@@ -257,7 +257,7 @@ GraphQL and gRPC, endpoints that are not in the plan, other weaknesses, and a fi
 
 ### Other tools
 
-[AuthScope](https://github.com/TroubieD3v/AuthScope) (MIT, Python, a web interface, read from its own documentation and not run here) tests the same kind of fault, and does more than whoreaches in places: it imports OpenAPI and Postman, checks the fields that a role may not see in an object, checks tenants, and writes HTML, Markdown and pytest reports. It works on objects that exist already: you say that order 101 belongs to alice, and it compares what bob gets with what alice gets, by id and fields. When it cannot place a 200, it says "needs review".
+[AuthScope](https://github.com/TroubieD3v/AuthScope) (MIT, Python, a web interface) tests the same kind of fault, and does more than whoreaches in places: it imports OpenAPI and Postman, checks the fields that a role may not see in an object, checks tenants, and writes HTML, Markdown and pytest reports. It works on objects that exist already: you say that order 101 belongs to alice, and it compares what bob gets with what alice gets, by id and fields. When it cannot place a 200, it says "needs review".
 
 whoreaches makes its own records with a marker in them, so it needs no ids and no existing data, and it removes what it made. A marker that turns up anywhere in an answer is the proof: in a list, a search, an extra field, an error text, a header, a base64 cursor, a cache. What it does not find is data that its own records do not hold. Take AuthScope when the objects are there already and you want a policy per endpoint with a screen to read it. Take whoreaches when you can fill a test environment with your own data in a pipeline, and want leaks found wherever they show.
 

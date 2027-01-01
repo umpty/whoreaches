@@ -64,6 +64,27 @@ class Settings:
     agreed: bool = True
 
 
+def named_by(seed: Seed) -> tuple[str, str]:
+    """The saved value that the removal address names the record with, and the field of the
+    answer that it was saved from. A marker in the address needs no field."""
+    places = dict(seed.save)
+    for name in reversed(list(plans.names_in(seed.remove.path if seed.remove else ""))):
+        if name in places:
+            return name, places[name].rsplit(".", 1)[-1]
+    return "", "id"
+
+
+def without_others(value: object, field: str, own: str | None) -> object:
+    """The same value without the objects in it that carry another id."""
+    if isinstance(value, dict):
+        if field in value and str(value[field]) != own:
+            return None
+        return {key: without_others(item, field, own) for key, item in value.items()}
+    if isinstance(value, list):
+        return [without_others(item, field, own) for item in value]
+    return value
+
+
 class Engine:
     def __init__(
         self,
@@ -95,7 +116,6 @@ class Engine:
         self.hopeless: set[int] = set()
         self.first: dict[tuple[str, str], Seen] | None = None
         self.unwatched: str | None = None
-        self.visible: set[int] = set()
         self.volatile: dict[tuple[str, str], set[str]] = {}
         self.changes: dict[int, marks.Mark] = {}
 
@@ -352,9 +372,9 @@ class Engine:
         return reason
 
     def drop(self, record: Record) -> None:
-        """Removes a record that was made, and only when a read of the plan, a moment before,
-        shows that it still carries the mark of this run, on the system that it was made on.
-        It is called removed only when that read saw the record first and then did not."""
+        """Removes a record of this run. It goes only when the very address that is about to be
+        removed, read a moment before as the same user, holds that record with our mark on it.
+        Whatever cannot be shown that way stays, and is named."""
         seed = self.plan.seed(record.seed)
         label = f"{record.seed} of {record.owner}"
         if record.pending or seed.remove is None:
@@ -364,20 +384,18 @@ class Engine:
         if elsewhere:
             self.result.left_behind.append(f"{label}: not removed, {elsewhere}. {marker}")
             return
-        before, via = self.probe(record, None, "there")
-        if before == "gone" and (record.gone or record.key in self.visible):
-            self.result.already_gone.append(label)
+        found = self.sight(record, seed, None if record.gone else "ours")
+        if record.gone and found != "ours":
+            if found == "gone":
+                self.result.already_gone.append(label)
             self.journal.forget(record)
             return
-        if before is None and record.gone:
-            self.journal.forget(record)
-            return
-        if before != "there":
-            why = (
-                "no read of the plan can show that it still carries our mark"
-                if before is None
-                else "a read of the plan does not show our mark on it, so it may not be ours"
-            )
+        if found != "ours":
+            why = {
+                "gone": "there is nothing at the address that would be removed",
+                "other": "the address that would be removed does not show a record with our mark",
+                None: "the address that would be removed cannot be read",
+            }[found]
             self.result.left_behind.append(f"{label}: not removed, {why}. {marker}")
             return
         user = self.plan.user(seed.remove_as or record.owner)
@@ -393,15 +411,12 @@ class Engine:
             self.result.left_behind.append(f"{label}: {error}")
             return
         status = answer.status
-        if record.gone and status == ALREADY_GONE:
-            self.result.already_gone.append(label)
-            self.journal.forget(record)
-        elif not (succeeded(status) or status == ALREADY_GONE):
+        if not (succeeded(status) or status == ALREADY_GONE):
             self.result.left_behind.append(
                 f"{label}: removing it was answered with {answer.fault or status}"
             )
         else:
-            self.settle_removal(record, label, status or 0, (before, via))
+            self.settle_removal(record, label, status or 0)
 
     def made_elsewhere(self, record: Record, seed: Seed) -> str | None:
         if record.target != self.client.target.text:
@@ -410,90 +425,75 @@ class Engine:
             return "the plan removes it with another request than when it was made"
         return None
 
-    def settle_removal(
-        self,
-        record: Record,
-        label: str,
-        status: int,
-        first: tuple[str | None, tuple[str, str] | None],
-    ) -> None:
-        before, via = first
-        after = self.probe(record, via, "gone")[0] if via is not None else None
+    def settle_removal(self, record: Record, label: str, status: int) -> None:
+        after = self.sight(record, self.plan.seed(record.seed), "gone")
         marker = f"Its marker is {record.mark.token}"
-        if before == "there" and after == "gone":
+        if after in {"gone", "other"}:
             self.journal.forget(record)
-        elif after == "there":
+        elif after == "ours":
             self.result.left_behind.append(
                 f"{label}: removing it was answered with {status}, and it is still there. {marker}"
             )
         else:
             self.result.left_behind.append(
                 f"{label}: removing it was answered with {status}, and it is not known whether "
-                "it is gone, because no read of the plan saw the record before and not after "
-                f"with a login that worked. {marker}"
+                f"it is gone, because its address cannot be read. {marker}"
             )
 
-    def probe(
-        self, record: Record, only: tuple[str, str] | None, want: str
-    ) -> tuple[str | None, tuple[str, str] | None]:
-        """What a read of the plan says about the record: there, gone, or nothing.
+    def sight(self, record: Record, seed: Seed, want: str | None) -> str | None:
+        """What the removal address of a record holds: ours, gone, other, or unreadable.
 
-        An answer that is not the wanted one is asked again until the wait of the read is over,
-        because a list may lag behind.
+        When an answer is not the wanted one it is asked again until the wait of the plan is
+        over, because a new record may take a moment to show.
         """
         started = time.monotonic()
         while True:
-            found, via, wait = self.probe_once(record, only)
-            if found == "there":
-                self.visible.add(record.key)
-            if found in {None, want} or via is None:
-                return found, via
-            if want == "there" and record.key in self.visible:
-                return found, via
-            if time.monotonic() - started >= wait:
-                return found, via
+            found = self.sight_once(record, seed)
+            if want is None or found in {want, None}:
+                return found
+            if want == "gone" and found == "other":
+                return found
+            if time.monotonic() - started >= self.plan.limits.wait:
+                return found
             self.settings.sleep(POLL)
 
-    def reads_of(self, record: Record) -> list[tuple[Request, list[User], float, bool]]:
-        """The reads of the plan that can show a record: its reads, and the look of its writes."""
-        owner = self.plan.user(record.owner)
-        found: list[tuple[Request, list[User], float, bool]] = []
-        for op in sorted(self.plan.ops, key=lambda one: one.uses is None):
-            if not op.is_decided or "{marker}" in op.request.path:
-                continue
-            if op.request.is_write:
-                if op.look is not None and op.uses == record.seed:
-                    found.append((op.look, [owner], op.wait, True))
-            elif op.uses in {record.seed, None}:
-                readers = [u for u in self.plan.users if allowed(op.level(u.role), u, owner)]
-                found.append((op.request, readers, op.wait, op.uses is not None))
-        return found
+    def sight_once(self, record: Record, seed: Seed) -> str | None:
+        if seed.remove is None:
+            return None
+        answer = self.send(
+            self.plan.user(seed.remove_as or record.owner),
+            Request("GET", seed.remove.path),
+            self.values(self.plan.user(record.owner), record),
+            f"read {record.seed}",
+        )
+        if answer.status in {404, 410}:
+            return "gone"
+        if not (answer.is_complete and succeeded(answer.status)) or answer.limited:
+            return None
+        return "ours" if self.holds(record, seed, answer.body) else "other"
 
-    def probe_once(
-        self, record: Record, only: tuple[str, str] | None
-    ) -> tuple[str | None, tuple[str, str] | None, float]:
-        values = self.values(self.plan.user(record.owner), record)
-        own = {record.mark, self.changes.get(record.key)}
-        missing_for: tuple[str, str, float] | None = None
-        for request, readers, wait, direct in self.reads_of(record):
-            for reader in readers:
-                via = (request.text, reader.name)
-                if only is not None and via != only:
-                    continue
-                answer = self.send(reader, request, values, f"read {request.text}")
-                if not answer.is_complete or answer.limited:
-                    continue
-                hits = self.finder.scan(answer.headers, answer.body)
-                if succeeded(answer.status) and any(hit.mark in own for hit in hits):
-                    return "there", via, wait
-                missing = answer.status in {404, 410}
-                if only is not None and (missing or succeeded(answer.status)):
-                    return "gone", via, wait
-                if direct and missing and not reader.is_anonymous and missing_for is None:
-                    missing_for = (*via, wait)
-        if missing_for is not None:
-            return "gone", (missing_for[0], missing_for[1]), missing_for[2]
-        return None, None, 0.0
+    def holds(self, record: Record, seed: Seed, body: bytes) -> bool:
+        """Whether an answer is the record itself with our mark on it: the object that carries
+        the saved id in the field it was saved from. A record inside it with another id, which
+        may well be ours, proves nothing about the one that is removed."""
+        try:
+            document: object = json.loads(body)
+        except ValueError, RecursionError:
+            return False
+        name, field = named_by(seed)
+        if isinstance(document, dict) and field not in document and len(document) == 1:
+            document = next(iter(document.values()))
+        if not isinstance(document, dict):
+            return False
+        value = record.saved.get(name)
+        if value is not None and str(document.get(field)) != value:
+            return False
+        own = {record.mark}
+        if record.key in self.changes:
+            own.add(self.changes[record.key])
+        rest = {key: without_others(item, field, value) for key, item in document.items()}
+        text = json.dumps(rest, ensure_ascii=False).encode()
+        return any(hit.mark in own for hit in self.finder.scan([], text))
 
     def clean_up(self) -> None:
         for record in [*self.fresh, *self.records.values()]:
@@ -730,8 +730,6 @@ class Engine:
                     if self.is_of(h, owner, record) and not self.is_echo(ask, h, echo, answer)
                 ]
                 if succeeded(answer.status) and seen:
-                    if record is not None:
-                        self.visible.add(record.key)
                     self.prove(ask)
                     return None
                 last = str(answer.fault or answer.status)

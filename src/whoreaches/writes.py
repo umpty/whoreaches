@@ -97,7 +97,6 @@ class Writes:
         while True:
             status, hits, _ = self.look_at(trial)
             if succeeded(status) and any(hit.mark is trial.record.mark for hit in hits):
-                self.engine.visible.add(trial.record.key)
                 self.engine.prove(
                     Ask(trial.ask.number, trial.ask.op, trial.owner, trial.owner, trial.record),
                     trial.look,
