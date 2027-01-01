@@ -72,7 +72,9 @@ def record_of(tmp_path: Path, served: harness.Served) -> tuple[Engine, object]:
     [
         ('{{"id": {id}, "note": "{mark}"}}', True),
         ('{{"data": {{"id": {id}, "note": "{mark}"}}}}', True),
-        ('{{"id": {id}, "items": [{{"name": "{mark}"}}]}}', True),
+        ('{{"id": {id}, "items": [{{"customer": {{"mail": "{mark}@x"}}}}]}}', True),
+        ('{{"id": {id}, "items": [{{"name": "{mark}"}}]}}', False),
+        ('{{"id": {id}, "note": "real", "recent": [{{"text": "{mark}"}}]}}', False),
         ('{{"id": {id}, "note": "real", "related": [{{"id": 999, "note": "{mark}"}}]}}', False),
         ('{{"id": {id}, "note": "real", "previous": {{"id": 999, "note": "{mark}"}}}}', False),
         ('{{"id": 999, "note": "{mark}"}}', False),

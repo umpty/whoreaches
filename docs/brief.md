@@ -85,7 +85,7 @@ Out of scope: a port on this machine that is forwarded to another one, a server 
 
 ## Choices
 
-- **A removal is proved at its own address.** The very address that is removed is read first as the same user, and has to hold our mark on the record with the saved id. Otherwise the record stays and is named.
+- **A removal is proved at its own address.** The very address that is removed is read first as the same user, and has to hold the record with the saved id, with our mark where the seed put it. Otherwise the record stays and is named.
 - **Seeds are the only way to make data.** The plan names what is made and how it is removed, so nothing runs that the user did not write.
 - **Own records only.** A write is tried on records that the run made for it, one for every pair of users, and removed again. The address of every request that writes names a record that the run made, a list of them is agreed to before `--changes` sends, watched reads are compared before and after, and a write that is accepted while its record stays as it was stops that operation.
 - **A marker has to be seen first.** Before a cell counts, somebody who may see the marker has to see it, with a wait for an index that lags. Otherwise the cell is not tested.

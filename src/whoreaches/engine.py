@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Final
-from urllib.parse import unquote
+from urllib.parse import parse_qsl, unquote
 
 from whoreaches import marks
 from whoreaches import plan as plans
@@ -72,6 +72,35 @@ def named_by(seed: Seed) -> tuple[str, str]:
         if name in places:
             return name, places[name].rsplit(".", 1)[-1]
     return "", "id"
+
+
+def marked_places(request: Request) -> list[tuple[str | int, ...]]:
+    """The places in what a seed sends that hold a marker: keys and list positions."""
+    found: list[tuple[str | int, ...]] = []
+
+    def walk(value: object, place: tuple[str | int, ...]) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                walk(item, (*place, key))
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                walk(item, (*place, index))
+        elif isinstance(value, str) and set(plans.names_in(value)) & set(plans.MARKS):
+            found.append(place)
+
+    walk(request.json if request.has_json else dict(parse_qsl(request.body or "")), ())
+    return found
+
+
+def value_at(value: object, place: tuple[str | int, ...]) -> object:
+    for step in place:
+        if isinstance(step, str) and isinstance(value, dict):
+            value = value.get(step)
+        elif isinstance(step, int) and isinstance(value, list) and step < len(value):
+            value = value[step]
+        else:
+            return None
+    return value
 
 
 def without_others(value: object, field: str, own: str | None) -> object:
@@ -474,8 +503,8 @@ class Engine:
 
     def holds(self, record: Record, seed: Seed, body: bytes) -> bool:
         """Whether an answer is the record itself with our mark on it: the object that carries
-        the saved id in the field it was saved from. A record inside it with another id, which
-        may well be ours, proves nothing about the one that is removed."""
+        the saved id in the field it was saved from, with the mark in a field where the seed
+        put it. Our mark anywhere else in the answer proves nothing about the record."""
         try:
             document: object = json.loads(body)
         except ValueError, RecursionError:
@@ -492,7 +521,8 @@ class Engine:
         if record.key in self.changes:
             own.add(self.changes[record.key])
         rest = {key: without_others(item, field, value) for key, item in document.items()}
-        text = json.dumps(rest, ensure_ascii=False).encode()
+        put = [value_at(rest, place) for place in marked_places(seed.make)]
+        text = json.dumps(put, ensure_ascii=False).encode()
         return any(hit.mark in own for hit in self.finder.scan([], text))
 
     def clean_up(self) -> None:
