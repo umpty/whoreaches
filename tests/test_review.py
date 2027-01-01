@@ -99,7 +99,7 @@ def test_a_removal_that_is_answered_with_404_is_a_record_left_behind(tmp_path: P
         summary, _ = harness.run(plan, served.port, journal=journal)
         assert counts(served)["orders"] == INITIAL["orders"] + 2
     assert report.exit_code(summary) == report.UNFINISHED
-    assert any("answered with 404" in line for line in summary.result.left_behind)
+    assert any("nothing at the address" in line for line in summary.result.left_behind)
     assert len(journal.open) == 2
 
 

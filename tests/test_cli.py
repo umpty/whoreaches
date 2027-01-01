@@ -321,7 +321,7 @@ def test_an_operation_that_is_not_decided_is_not_tested(program: Program) -> Non
         done = program.run(
             "run", "--plan", program.plan, "--target", f"http://127.0.0.1:{served.port}"
         )
-    assert done.returncode == 3
+    assert done.returncode == 4
     assert "not tested: GET /orders/{id}: the plan still has to decide" in done.stdout
 
 

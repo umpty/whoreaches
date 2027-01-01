@@ -453,6 +453,11 @@ def parse_seed(data: Table, taken: set[str], environment: set[str]) -> Seed:
             raise UsageError(f"{label} has remove = none, and needs kept, with the reason")
     else:
         remove = Request(*pair(remove_text, f"{label}.remove", WRITES, base | saved, environment))
+        if "?" in remove.path:
+            raise UsageError(
+                f"{label}.remove takes an address without a query, so that what is read before "
+                "the removal is the same as what is removed"
+            )
         if not made_address(remove.path, make.path, saved):
             raise UsageError(
                 f"{label}.remove names no record that the run made: its address has to begin "

@@ -8,7 +8,7 @@ from tests.program import Program
 from tests.shop import real_item
 from tests.test_review import NOTE, READ, TODAY, op, plan_of, seeded
 from tests.test_review2 import engine_for
-from tests.test_review3 import NOTE_READ, OPEN, PATCH, WATCH, methods, writes
+from tests.test_review3 import NOTE_READ, OPEN, PATCH, UNREADABLE, WATCH, methods, writes
 
 from whoreaches import marks, report
 from whoreaches import plan as plans
@@ -44,14 +44,14 @@ def test_a_record_that_does_not_show_our_mark_is_not_removed_but_named(tmp_path:
 
 
 def test_a_record_that_no_read_can_show_is_not_removed_but_named(tmp_path: Path) -> None:
-    loaded = plans.load(plan_of(tmp_path, seeded(), OPEN), TODAY)
+    loaded = plans.load(plan_of(tmp_path, UNREADABLE, OPEN), TODAY)
     with serving(set()) as served:
         engine = engine_for(tmp_path, served.port)
         engine.plan = loaded
         engine.plant()
         engine.clean_up()
         assert [line for line in served.shop.log if line[1] == "DELETE"] == []
-    assert any("no read of the plan" in line for line in engine.result.left_behind)
+    assert any("nothing at the address" in line for line in engine.result.left_behind)
 
 
 def test_a_record_made_on_another_system_is_not_removed(tmp_path: Path) -> None:
@@ -68,11 +68,11 @@ def test_a_record_made_on_another_system_is_not_removed(tmp_path: Path) -> None:
 
 
 def test_cleaning_up_needs_the_same_agreement(tmp_path: Path) -> None:
-    program, plan = Program(tmp_path), plan_of(tmp_path, seeded(), OPEN)
+    program, plan = Program(tmp_path), plan_of(tmp_path, UNREADABLE, OPEN)
     with serving(set()) as served:
         target = f"http://127.0.0.1:{served.port}"
         program.run("run", "--plan", plan, "--target", target)
-        plan.write_text(plan.read_text().replace("DELETE /orders/{id}", "DELETE /orders/{id}/x"))
+        plan.write_text(plan.read_text().replace(":cancel", "/x"))
         refused = program.run("clean", "--plan", plan, "--target", target, agreed=False)
         assert [line for line in served.shop.log if line[1] == "DELETE"] == []
     assert refused.returncode == report.WRONG_USAGE

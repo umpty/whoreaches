@@ -52,7 +52,7 @@ QUIET: Final = (
 )
 EXAMPLE: Final = "example: %(prog)s run --plan access.toml"
 SHORTEST_TOKEN: Final = 8
-WRITE_REQUESTS: Final = 8
+WRITE_REQUESTS: Final = 6
 
 
 class Parser(argparse.ArgumentParser):
@@ -224,9 +224,7 @@ def dry_run(plan: plans.Plan, target: plans.Target, *, changes: bool) -> str:
         count = owners[seed.name]
         removal = clean(seed.remove.text) if seed.remove else f"stays: {clean(seed.kept or '')}"
         lines.append(f"{count} x {clean(seed.make.text)}, and {removal} for each")
-        total += (2 if seed.remove else 1) * count
-        looks = any(op.uses == seed.name and not op.request.is_write for op in plan.ops)
-        total += 2 * count if looks and seed.remove else 0
+        total += (4 if seed.remove else 1) * count
     anyone = max(owners.values(), default=0)
     for op in plan.ops:
         if not op.is_decided:
@@ -279,7 +277,7 @@ def is_agreed(args: argparse.Namespace, plan: plans.Plan, target: str) -> bool:
     file = getattr(args, "agreed", None)
     if file is None:
         return agree.agreed(args.plan, target, plan)
-    differ = agree.same_as_file(file, plan)
+    differ = agree.same_as_file(file, plan, target)
     if differ:
         sys.stdout.write("\n".join(shown_lines(differ)) + "\n")
         raise UsageError(f"the writes are not the ones in {clean(str(file))}")
@@ -297,7 +295,7 @@ def agree_command(args: argparse.Namespace) -> int:
     sys.stdout.write(agree_text(lines, target.text))
     agree.agree(args.plan, target.text, plan)
     if args.file is not None:
-        agree.write_file(args.file, plan)
+        agree.write_file(args.file, plan, target.text)
     sys.stdout.write(f"agreed to these {len(lines)} writes. run --changes sends exactly them\n")
     return report.CLEAN
 
